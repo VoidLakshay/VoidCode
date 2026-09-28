@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { verifyAccessToken } from "@/lib/jwt";
+import { publishSubmission } from "@/lib/rabbitmq";
 
 export async function POST(req: Request) {
   try {
@@ -116,15 +117,38 @@ export async function POST(req: Request) {
         status: "QUEUED",
       },
     });
+    try {
+  await publishSubmission(submission.id);
+} catch (error) {
+  console.error("Failed to publish submission:", error);
+
+  await prisma.submission.update({
+    where: { id: submission.id },
+    data: {
+      status: "QUEUE_FAILED",
+    },
+  });
+
+  return Response.json(
+    { message: "Failed to queue submission" },
+    { status: 500 },
+  );
+}
 
     // 10. Response
-    return Response.json(
-      {
-        message: "Submission created successfully",
-        submission,
-      },
-      { status: 201 },
-    );
+   return Response.json(
+  {
+    message: "Submission queued successfully",
+    submission: {
+      id: submission.id,
+      problemId: submission.problemId,
+      language: submission.language,
+      status: submission.status,
+      createdAt: submission.createdAt,
+    },
+  },
+  { status: 201 },
+);
   } catch (error) {
     console.error("Create submission error:", error);
 

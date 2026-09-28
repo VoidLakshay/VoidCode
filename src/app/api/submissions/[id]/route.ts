@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { verifyAccessToken } from "@/lib/jwt";
+import { publishSubmission } from "@/lib/rabbitmq";
 
 export async function GET(
   req: Request,
