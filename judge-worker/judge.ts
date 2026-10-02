@@ -6,7 +6,8 @@ export type Verdict =
   | "TIME_LIMIT_EXCEEDED"
   | "RUNTIME_ERROR"
   | "COMPILATION_ERROR"
-  | "MEMORY_LIMIT_EXCEEDED";
+  | "MEMORY_LIMIT_EXCEEDED"
+  | "OUTPUT_LIMIT_EXCEEDED";
 
 interface JudgeTestResult {
   verdict: Verdict;

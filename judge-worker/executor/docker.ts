@@ -86,9 +86,12 @@ export async function executeJavaScript(
 
     const dockerProcess = spawn("docker", args);
 
+    const MAX_OUTPUT_SIZE = 1024 * 1024; // 1 MB
+
     let stdout = "";
     let stderr = "";
     let finished = false;
+    let outputLimitExceeded = false;
 
     const finish = async (result: ExecutionResult) => {
       if (finished) {
@@ -122,12 +125,64 @@ export async function executeJavaScript(
       });
     }, request.timeLimit);
 
-    dockerProcess.stdout.on("data", (data) => {
-      stdout += data.toString();
+    dockerProcess.stdout.on("data", async (data) => {
+      if (finished || outputLimitExceeded) {
+        return;
+      }
+
+      const chunk = data.toString();
+
+      if (Buffer.byteLength(stdout) + Buffer.byteLength(chunk) > MAX_OUTPUT_SIZE) {
+        outputLimitExceeded = true;
+
+        stdout += chunk.slice(
+          0,
+          MAX_OUTPUT_SIZE - Buffer.byteLength(stdout),
+        );
+
+        await stopContainer(containerName);
+
+        await finish({
+          status: "OUTPUT_LIMIT_EXCEEDED",
+          stdout,
+          stderr,
+          executionTime: Date.now() - startTime,
+        });
+
+        return;
+      }
+
+      stdout += chunk;
     });
 
-    dockerProcess.stderr.on("data", (data) => {
-      stderr += data.toString();
+    dockerProcess.stderr.on("data", async (data) => {
+      if (finished || outputLimitExceeded) {
+        return;
+      }
+
+      const chunk = data.toString();
+
+      if (Buffer.byteLength(stderr) + Buffer.byteLength(chunk) > MAX_OUTPUT_SIZE) {
+        outputLimitExceeded = true;
+
+        stderr += chunk.slice(
+          0,
+          MAX_OUTPUT_SIZE - Buffer.byteLength(stderr),
+        );
+
+        await stopContainer(containerName);
+
+        await finish({
+          status: "OUTPUT_LIMIT_EXCEEDED",
+          stdout,
+          stderr,
+          executionTime: Date.now() - startTime,
+        });
+
+        return;
+      }
+
+      stderr += chunk;
     });
 
     dockerProcess.on("error", async (error) => {
