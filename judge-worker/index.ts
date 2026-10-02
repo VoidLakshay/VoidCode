@@ -46,10 +46,19 @@ async function startWorker() {
       return;
     }
 
+    let submissionId: string | undefined;
+
     try {
       const data = JSON.parse(message.content.toString());
 
-      const { submissionId } = data;
+      submissionId = data.submissionId;
+
+      if (!submissionId) {
+        console.error("Invalid message: submissionId missing");
+
+        channel.ack(message);
+        return;
+      }
 
       console.log("Received submission:", submissionId);
 
@@ -83,6 +92,18 @@ async function startWorker() {
         status: submission.status,
       });
 
+      // QUEUED → RUNNING
+      await prisma.submission.update({
+        where: {
+          id: submission.id,
+        },
+        data: {
+          status: "RUNNING",
+          verdict: null,
+          executionTime: null,
+        },
+      });
+
       const problem = await prisma.problem.findUnique({
         where: {
           id: submission.problemId,
@@ -98,6 +119,16 @@ async function startWorker() {
 
       if (!problem) {
         console.error("Problem not found:", submission.problemId);
+
+        await prisma.submission.update({
+          where: {
+            id: submission.id,
+          },
+          data: {
+            status: "COMPLETED",
+            verdict: "RUNTIME_ERROR",
+          },
+        });
 
         channel.ack(message);
         return;
@@ -129,7 +160,29 @@ async function startWorker() {
         testCases.filter((testCase) => !testCase.isHidden).length,
       );
 
-      // Execute submission against every test case
+      if (testCases.length === 0) {
+        console.error(
+          "No test cases found for problem:",
+          submission.problemId,
+        );
+
+        await prisma.submission.update({
+          where: {
+            id: submission.id,
+          },
+          data: {
+            status: "COMPLETED",
+            verdict: "RUNTIME_ERROR",
+          },
+        });
+
+        channel.ack(message);
+        return;
+      }
+
+      let finalVerdict = "ACCEPTED";
+      let totalExecutionTime = 0;
+
       for (const testCase of testCases) {
         console.log("Running test case:", testCase.id);
 
@@ -138,6 +191,8 @@ async function startWorker() {
           submission.sourceCode,
           testCase.input,
         );
+
+        totalExecutionTime += executionResult.executionTime;
 
         const judgeResult = judgeTestCase(
           executionResult,
@@ -151,16 +206,63 @@ async function startWorker() {
         });
 
         if (judgeResult.verdict !== "ACCEPTED") {
-          console.log("Submission failed:", judgeResult.verdict);
+          finalVerdict = judgeResult.verdict;
+
+          console.log("Submission failed:", finalVerdict);
 
           break;
         }
       }
 
-      // Acknowledge message after processing
+      await prisma.submission.update({
+        where: {
+          id: submission.id,
+        },
+        data: {
+          status: "COMPLETED",
+          verdict: finalVerdict,
+          executionTime: totalExecutionTime,
+        },
+      });
+
+      console.log("Submission completed:", {
+        submissionId: submission.id,
+        verdict: finalVerdict,
+        executionTime: totalExecutionTime,
+      });
+
       channel.ack(message);
     } catch (error) {
       console.error("Worker processing error:", error);
+
+      // If we know which submission failed,
+      // don't leave it stuck in RUNNING.
+      if (submissionId) {
+        try {
+          await prisma.submission.update({
+            where: {
+              id: submissionId,
+            },
+            data: {
+              status: "COMPLETED",
+              verdict: "RUNTIME_ERROR",
+            },
+          });
+
+          console.log(
+            "Submission marked as RUNTIME_ERROR:",
+            submissionId,
+          );
+        } catch (dbError) {
+          console.error(
+            "Failed to update submission after worker error:",
+            dbError,
+          );
+        }
+      }
+
+      // Message has been handled.
+      channel.ack(message);
     }
   });
 }
