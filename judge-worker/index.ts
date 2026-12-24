@@ -1,29 +1,30 @@
 import "dotenv/config";
 import amqp from "amqplib";
+import type { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/prisma";
-import { executeJavaScript } from "./executor/docker";
+import { cleanupSubmission, prepareSubmission, runPrepared } from "./executor/docker";
+import { javascriptConfig } from "./executor/languages/javascript";
+import { pythonConfig } from "./executor/languages/python";
+import { javaConfig } from "./executor/languages/java";
+import { cppConfig } from "./executor/languages/cpp";
+import type { LanguageConfig } from "./types";
+import type { SubmissionDetails } from "@/lib/submissionDetails";
 import { judgeTestCase } from "./judge";
 
-async function executeSubmission(
-  language: string,
-  sourceCode: string,
-  input: string,
-) {
-  switch (language) {
-    case "JAVASCRIPT":
-      return executeJavaScript({
-        language,
-        sourceCode,
-        input,
-        timeLimit: 2000,
-        memoryLimit: 128,
-      });
+const MEMORY_LIMIT_MB = 128;
 
-    default:
-      throw new Error(`Unsupported language: ${language}`);
-  }
+// Keep stored output small: a runaway program must not bloat the database.
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}\n... (cut)` : text;
 }
+
+const LANGUAGES: Record<string, { config: LanguageConfig; timeLimit: number }> = {
+  JAVASCRIPT: { config: javascriptConfig, timeLimit: 2000 },
+  PYTHON: { config: pythonConfig, timeLimit: 2000 },
+  JAVA: { config: javaConfig, timeLimit: 3000 }, // JVM starts slowly
+  "C++": { config: cppConfig, timeLimit: 2000 },
+};
 
 async function startWorker() {
   if (!process.env.RABBITMQ_URL) {
@@ -138,6 +139,8 @@ async function startWorker() {
         where: {
           problemId: submission.problemId,
         },
+        // Public examples first, so a failure shows something the student can see.
+        orderBy: [{ isHidden: "asc" }, { id: "asc" }],
         select: {
           id: true,
           input: true,
@@ -150,21 +153,12 @@ async function startWorker() {
 
       console.log("Test cases:", testCases.length);
 
-      console.log(
-        "Hidden test cases:",
-        testCases.filter((testCase) => testCase.isHidden).length,
-      );
+      console.log("Hidden test cases:", testCases.filter((testCase) => testCase.isHidden).length);
 
-      console.log(
-        "Public test cases:",
-        testCases.filter((testCase) => !testCase.isHidden).length,
-      );
+      console.log("Public test cases:", testCases.filter((testCase) => !testCase.isHidden).length);
 
       if (testCases.length === 0) {
-        console.error(
-          "No test cases found for problem:",
-          submission.problemId,
-        );
+        console.error("No test cases found for problem:", submission.problemId);
 
         await prisma.submission.update({
           where: {
@@ -182,36 +176,81 @@ async function startWorker() {
 
       let finalVerdict = "ACCEPTED";
       let totalExecutionTime = 0;
+      const details: SubmissionDetails = { total: testCases.length, tests: [] };
 
-      for (const testCase of testCases) {
-        console.log("Running test case:", testCase.id);
+      const language = LANGUAGES[submission.language];
 
-        const executionResult = await executeSubmission(
-          submission.language,
-          submission.sourceCode,
-          testCase.input,
-        );
+      if (!language) {
+        // Caught below: submission is marked RUNTIME_ERROR.
+        throw new Error(`Unsupported language: ${submission.language}`);
+      }
 
-        totalExecutionTime += executionResult.executionTime;
+      const baseRequest = {
+        language: submission.language,
+        sourceCode: submission.sourceCode,
+        input: "",
+        timeLimit: language.timeLimit,
+        memoryLimit: MEMORY_LIMIT_MB,
+      };
 
-        const judgeResult = judgeTestCase(
-          executionResult,
-          testCase.expectedOutput,
-        );
+      // Write the file and compile ONCE, then reuse for every test case.
+      const prepared = await prepareSubmission(baseRequest, language.config);
 
-        console.log("Test result:", {
-          testCaseId: testCase.id,
-          verdict: judgeResult.verdict,
-          executionTime: executionResult.executionTime,
-        });
+      try {
+        if (prepared.compileError) {
+          finalVerdict = "COMPILATION_ERROR";
+          details.compileError = clip(
+            prepared.compileError.stderr || prepared.compileError.stdout,
+            4000,
+          );
 
-        if (judgeResult.verdict !== "ACCEPTED") {
-          finalVerdict = judgeResult.verdict;
+          console.log("Compilation failed:", prepared.compileError.stderr);
+        } else {
+          for (const [index, testCase] of testCases.entries()) {
+            console.log("Running test case:", testCase.id);
 
-          console.log("Submission failed:", finalVerdict);
+            const executionResult = await runPrepared(
+              { ...baseRequest, input: testCase.input },
+              prepared,
+            );
 
-          break;
+            totalExecutionTime += executionResult.executionTime;
+
+            const judgeResult = judgeTestCase(executionResult, testCase.expectedOutput);
+
+            console.log("Test result:", {
+              testCaseId: testCase.id,
+              verdict: judgeResult.verdict,
+              executionTime: executionResult.executionTime,
+            });
+
+            details.tests.push({
+              n: index + 1,
+              hidden: testCase.isHidden,
+              verdict: judgeResult.verdict,
+              timeMs: executionResult.executionTime,
+              // Only public tests may show their data.
+              ...(testCase.isHidden || judgeResult.verdict === "ACCEPTED"
+                ? {}
+                : {
+                    input: clip(testCase.input, 1000),
+                    expected: clip(testCase.expectedOutput, 1000),
+                    output: clip(executionResult.stdout, 1000),
+                    stderr: clip(executionResult.stderr, 1500),
+                  }),
+            });
+
+            if (judgeResult.verdict !== "ACCEPTED") {
+              finalVerdict = judgeResult.verdict;
+
+              console.log("Submission failed:", finalVerdict);
+
+              break;
+            }
+          }
         }
+      } finally {
+        await cleanupSubmission(prepared);
       }
 
       await prisma.submission.update({
@@ -222,6 +261,7 @@ async function startWorker() {
           status: "COMPLETED",
           verdict: finalVerdict,
           executionTime: totalExecutionTime,
+          details: details as unknown as Prisma.InputJsonValue,
         },
       });
 
@@ -249,15 +289,9 @@ async function startWorker() {
             },
           });
 
-          console.log(
-            "Submission marked as RUNTIME_ERROR:",
-            submissionId,
-          );
+          console.log("Submission marked as RUNTIME_ERROR:", submissionId);
         } catch (dbError) {
-          console.error(
-            "Failed to update submission after worker error:",
-            dbError,
-          );
+          console.error("Failed to update submission after worker error:", dbError);
         }
       }
 

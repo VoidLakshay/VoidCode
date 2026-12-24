@@ -6,6 +6,16 @@ export interface ExecutionRequest {
   memoryLimit: number;
 }
 
+export interface LanguageConfig {
+  image: string;
+  fileName: string;
+  /** Shell command run once before execution (Java, C++). Non-zero exit = COMPILATION_ERROR. */
+  compileCommand?: string;
+  runCommand: readonly string[];
+  /** Lower bound for the container memory limit in MB (the JVM needs more than 128). */
+  minMemoryMb?: number;
+  pidsLimit?: number;
+}
 
 export interface ExecutionResult {
   status:

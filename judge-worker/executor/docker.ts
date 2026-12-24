@@ -1,192 +1,366 @@
-import { spawn, execFile } from "child_process";
+import { spawn, execFile, type ChildProcess } from "child_process";
 import { mkdtemp, writeFile, rm } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 import { randomUUID } from "crypto";
+import { javascriptConfig } from "./languages/javascript";
 
-import type { ExecutionRequest, ExecutionResult } from "../types";
+import type { ExecutionRequest, ExecutionResult, LanguageConfig } from "../types";
+
+const MAX_OUTPUT_SIZE = 1024 * 1024; // 1 MB combined output
 
 function stopContainer(containerName: string): Promise<void> {
   return new Promise((resolve) => {
+    execFile("docker", ["stop", "-t", "0", containerName], () => resolve());
+  });
+}
+
+function inspectOOMKilled(containerName: string): Promise<boolean> {
+  return new Promise((resolve) => {
     execFile(
       "docker",
-      ["stop", "-t", "0", containerName],
-      () => resolve(),
+      ["inspect", containerName, "--format", "{{.State.OOMKilled}}"],
+      (error, stdout) => {
+        if (error) {
+          resolve(false);
+          return;
+        }
+
+        resolve(stdout.trim() === "true");
+      },
     );
   });
 }
 
-export async function executeJavaScript(
-  request: ExecutionRequest,
-): Promise<ExecutionResult> {
-  const workspace = await mkdtemp(
-    path.join(tmpdir(), "voidcode-"),
-  );
-
-  const containerName = `voidcode-${randomUUID()}`;
-
-  const sourceFile = path.join(workspace, "main.js");
-
-  await writeFile(sourceFile, request.sourceCode, "utf8");
-
+function removeContainer(containerName: string): Promise<void> {
   return new Promise((resolve) => {
-    const args = [
-      "run",
-      "--rm",
+    execFile("docker", ["rm", "-f", containerName], () => resolve());
+  });
+}
 
+const COMPILE_TIMEOUT_MS = 20_000;
+const MAX_COMPILE_OUTPUT = 8 * 1024;
+
+// Compiles inside a throwaway container (no network, workspace writable).
+// Resolves { ok: false } for a real compiler error and rejects when Docker
+// itself failed, so infrastructure problems are not blamed on the user.
+function compileInDocker(
+  workspace: string,
+  config: LanguageConfig,
+): Promise<{ ok: boolean; output: string }> {
+  return new Promise((resolve, reject) => {
+    const containerName = `voidcode-build-${randomUUID()}`;
+
+    // chmod so the host can delete files created by the container's root user.
+    const script =
+      `${config.compileCommand}; rc=$?; ` + `chmod -R a+rwX /app 2>/dev/null; exit $rc`;
+
+    const child = spawn("docker", [
+      "run",
       "--name",
       containerName,
-
-      // No network access
       "--network",
       "none",
-
-      // CPU / memory limits
       "--cpus",
       "1",
       "--memory",
-      `${request.memoryLimit}m`,
-
-      // Limit number of processes
+      "512m",
       "--pids-limit",
-      "64",
-
-      // Don't allow privilege escalation
+      "256",
       "--security-opt",
       "no-new-privileges",
-
-      // Remove Linux capabilities
       "--cap-drop",
       "ALL",
-
-      // Read-only filesystem
-      "--read-only",
-
-      // Temporary writable /tmp
+      "--cap-add",
+      "DAC_OVERRIDE",
+      "--cap-add",
+      "FOWNER",
       "--tmpfs",
-      "/tmp:rw,noexec,nosuid,size=16m",
-
-      // Mount source code as read-only
+      "/tmp:rw,size=64m",
       "-v",
-      `${workspace}:/app:ro`,
-
+      `${workspace}:/app:rw`,
       "-w",
       "/app",
+      config.image,
+      "sh",
+      "-c",
+      script,
+    ]);
 
-      // Interactive stdin
+    let output = "";
+    let settled = false;
+
+    const collect = (data: Buffer): void => {
+      if (output.length < MAX_COMPILE_OUTPUT) {
+        output += data.toString("utf8");
+      }
+    };
+
+    const settle = (fn: () => void): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      void removeContainer(containerName).then(fn);
+    };
+
+    const timer = setTimeout(() => {
+      settle(() =>
+        resolve({
+          ok: false,
+          output: "Compilation timed out",
+        }),
+      );
+    }, COMPILE_TIMEOUT_MS);
+
+    child.stdout?.on("data", collect);
+    child.stderr?.on("data", collect);
+
+    child.on("error", (error: Error) => {
+      settle(() => reject(error));
+    });
+
+    child.on("close", (code: number | null) => {
+      settle(() => {
+        // 125 = the docker CLI/daemon failed, not the compiler.
+        if (code === 125) {
+          reject(new Error(output.trim() || "docker run failed"));
+          return;
+        }
+
+        resolve({
+          ok: code === 0,
+          output: output.slice(0, MAX_COMPILE_OUTPUT),
+        });
+      });
+    });
+  });
+}
+
+export async function executeJavaScript(request: ExecutionRequest): Promise<ExecutionResult> {
+  return executeInDocker(request, javascriptConfig);
+}
+
+export interface PreparedSubmission {
+  workspace: string;
+  config: LanguageConfig;
+  /** Set when compilation failed; there is nothing to run then. */
+  compileError?: ExecutionResult;
+}
+
+// Step 1: write the source file and compile it ONCE.
+// The caller must call cleanupSubmission() when all test cases are done.
+export async function prepareSubmission(
+  request: ExecutionRequest,
+  config: LanguageConfig,
+  fileContent: string = request.sourceCode,
+): Promise<PreparedSubmission> {
+  const workspace = await mkdtemp(path.join(tmpdir(), "voidcode-"));
+
+  try {
+    await writeFile(path.join(workspace, config.fileName), fileContent, "utf8");
+
+    if (config.compileCommand) {
+      const compiled = await compileInDocker(workspace, config);
+
+      if (!compiled.ok) {
+        return {
+          workspace,
+          config,
+          compileError: {
+            status: "COMPILATION_ERROR",
+            stdout: "",
+            stderr: compiled.output,
+            executionTime: 0,
+          },
+        };
+      }
+    }
+
+    return { workspace, config };
+  } catch (error) {
+    await cleanupSubmission({ workspace });
+    throw error;
+  }
+}
+
+export async function cleanupSubmission(prepared: { workspace: string }): Promise<void> {
+  await rm(prepared.workspace, { recursive: true, force: true });
+}
+
+// One-shot helper: prepare, run a single input, clean up.
+export async function executeInDocker(
+  request: ExecutionRequest,
+  config: LanguageConfig,
+  fileContent: string = request.sourceCode,
+): Promise<ExecutionResult> {
+  const prepared = await prepareSubmission(request, config, fileContent);
+
+  try {
+    return prepared.compileError ?? (await runPrepared(request, prepared));
+  } finally {
+    await cleanupSubmission(prepared);
+  }
+}
+
+// Step 2: run the already prepared program with one input.
+// Can be called many times (once per test case) on the same prepared submission.
+export function runPrepared(
+  request: ExecutionRequest,
+  prepared: PreparedSubmission,
+): Promise<ExecutionResult> {
+  const { workspace, config } = prepared;
+
+  const containerName = `voidcode-${randomUUID()}`;
+  const memoryLimit = Math.max(request.memoryLimit, config.minMemoryMb ?? 0);
+
+  return new Promise<ExecutionResult>((resolve) => {
+    const args = [
+      "run",
+      "--name",
+      containerName,
+      "--network",
+      "none",
+      "--cpus",
+      "1",
+      "--memory",
+      `${memoryLimit}m`,
+      "--pids-limit",
+      String(config.pidsLimit ?? 64),
+      "--security-opt",
+      "no-new-privileges",
+      "--cap-drop",
+      "ALL",
+      "--read-only",
+      "--tmpfs",
+      "/tmp:rw,noexec,nosuid,size=16m",
+      "-v",
+      `${workspace}:/app:ro`,
+      "-w",
+      "/app",
       "-i",
-
-      "node:22-alpine",
-
-      "node",
-      "main.js",
+      config.image,
+      ...config.runCommand,
     ];
 
     const startTime = Date.now();
 
-    const dockerProcess = spawn("docker", args);
+    let dockerProcess: ChildProcess;
 
-    const MAX_OUTPUT_SIZE = 1024 * 1024; // 1 MB
+    try {
+      dockerProcess = spawn("docker", args);
+    } catch (error) {
+      void (async () => {
+        await removeContainer(containerName);
+
+        resolve({
+          status: "RUNTIME_ERROR",
+          stdout: "",
+          stderr: error instanceof Error ? error.message : String(error),
+          executionTime: Date.now() - startTime,
+        });
+      })();
+
+      return;
+    }
 
     let stdout = "";
     let stderr = "";
+    let totalOutputBytes = 0;
+
     let finished = false;
     let outputLimitExceeded = false;
+    let timeoutTriggered = false;
 
-    const finish = async (result: ExecutionResult) => {
+    const timeoutRef: {
+      current: ReturnType<typeof setTimeout> | undefined;
+    } = { current: undefined };
+
+    const finish = async (result: ExecutionResult): Promise<void> => {
       if (finished) {
         return;
       }
 
       finished = true;
-
-      clearTimeout(timeout);
-
-      await rm(workspace, {
-        recursive: true,
-        force: true,
-      });
-
-      resolve(result);
+      if (timeoutRef.current !== undefined) {
+        clearTimeout(timeoutRef.current);
+      }
+      try {
+        await removeContainer(containerName);
+      } finally {
+        // The workspace is shared by all test cases; the caller removes it.
+        resolve(result);
+      }
     };
 
-    const timeout = setTimeout(async () => {
-      if (finished) {
+    const handleOutput = (data: Buffer, stream: "stdout" | "stderr"): void => {
+      if (finished || outputLimitExceeded) {
         return;
       }
 
-      await stopContainer(containerName);
+      const remainingBytes = Math.max(0, MAX_OUTPUT_SIZE - totalOutputBytes);
 
-      await finish({
-        status: "TIME_LIMIT_EXCEEDED",
-        stdout,
-        stderr,
-        executionTime: Date.now() - startTime,
-      });
+      const acceptedBuffer = data.subarray(0, remainingBytes);
+      const acceptedText = acceptedBuffer.toString("utf8");
+      const acceptedBytes = Buffer.byteLength(acceptedText);
+
+      if (stream === "stdout") {
+        stdout += acceptedText;
+      } else {
+        stderr += acceptedText;
+      }
+
+      totalOutputBytes += acceptedBytes;
+
+      if (data.length > remainingBytes) {
+        outputLimitExceeded = true;
+
+        void (async () => {
+          await stopContainer(containerName);
+
+          await finish({
+            status: "OUTPUT_LIMIT_EXCEEDED",
+            stdout,
+            stderr,
+            executionTime: Date.now() - startTime,
+          });
+        })();
+      }
+    };
+
+    // Create exactly one timer.
+    timeoutRef.current = setTimeout(() => {
+      if (finished || outputLimitExceeded) {
+        return;
+      }
+
+      timeoutTriggered = true;
+
+      void (async () => {
+        await stopContainer(containerName);
+
+        const memoryLimitExceeded = await inspectOOMKilled(containerName);
+
+        await finish({
+          status: memoryLimitExceeded ? "MEMORY_LIMIT_EXCEEDED" : "TIME_LIMIT_EXCEEDED",
+          stdout,
+          stderr,
+          executionTime: Date.now() - startTime,
+        });
+      })();
     }, request.timeLimit);
 
-    dockerProcess.stdout.on("data", async (data) => {
-      if (finished || outputLimitExceeded) {
-        return;
-      }
-
-      const chunk = data.toString();
-
-      if (Buffer.byteLength(stdout) + Buffer.byteLength(chunk) > MAX_OUTPUT_SIZE) {
-        outputLimitExceeded = true;
-
-        stdout += chunk.slice(
-          0,
-          MAX_OUTPUT_SIZE - Buffer.byteLength(stdout),
-        );
-
-        await stopContainer(containerName);
-
-        await finish({
-          status: "OUTPUT_LIMIT_EXCEEDED",
-          stdout,
-          stderr,
-          executionTime: Date.now() - startTime,
-        });
-
-        return;
-      }
-
-      stdout += chunk;
+    dockerProcess.stdout?.on("data", (data: Buffer) => {
+      handleOutput(data, "stdout");
     });
 
-    dockerProcess.stderr.on("data", async (data) => {
-      if (finished || outputLimitExceeded) {
-        return;
-      }
-
-      const chunk = data.toString();
-
-      if (Buffer.byteLength(stderr) + Buffer.byteLength(chunk) > MAX_OUTPUT_SIZE) {
-        outputLimitExceeded = true;
-
-        stderr += chunk.slice(
-          0,
-          MAX_OUTPUT_SIZE - Buffer.byteLength(stderr),
-        );
-
-        await stopContainer(containerName);
-
-        await finish({
-          status: "OUTPUT_LIMIT_EXCEEDED",
-          stdout,
-          stderr,
-          executionTime: Date.now() - startTime,
-        });
-
-        return;
-      }
-
-      stderr += chunk;
+    dockerProcess.stderr?.on("data", (data: Buffer) => {
+      handleOutput(data, "stderr");
     });
 
-    dockerProcess.on("error", async (error) => {
-      await finish({
+    dockerProcess.on("error", (error: Error) => {
+      void finish({
         status: "RUNTIME_ERROR",
         stdout,
         stderr: error.message,
@@ -194,34 +368,55 @@ export async function executeJavaScript(
       });
     });
 
-    dockerProcess.on("close", async (code) => {
-      if (finished) {
+    dockerProcess.on("close", (code: number | null) => {
+      if (finished || outputLimitExceeded || timeoutTriggered) {
         return;
       }
 
-      const executionTime = Date.now() - startTime;
+      void (async () => {
+        const memoryLimitExceeded = await inspectOOMKilled(containerName);
 
-      if (code === 0) {
+        if (finished) {
+          return;
+        }
+
+        const executionTime = Date.now() - startTime;
+
+        // The JVM / Python report heap exhaustion themselves (exit 1)
+        // before the container is OOM-killed.
+        const reportedOutOfMemory =
+          code !== 0 && /OutOfMemoryError|MemoryError|bad_alloc/.test(stderr);
+
+        if (memoryLimitExceeded || reportedOutOfMemory) {
+          await finish({
+            status: "MEMORY_LIMIT_EXCEEDED",
+            stdout,
+            stderr,
+            executionTime,
+          });
+          return;
+        }
+
+        if (code === 0) {
+          await finish({
+            status: "SUCCESS",
+            stdout,
+            stderr,
+            executionTime,
+          });
+          return;
+        }
+
         await finish({
-          status: "SUCCESS",
+          status: "RUNTIME_ERROR",
           stdout,
           stderr,
           executionTime,
         });
-
-        return;
-      }
-
-      await finish({
-        status: "RUNTIME_ERROR",
-        stdout,
-        stderr,
-        executionTime,
-      });
+      })();
     });
 
-    // Send input to the container's stdin.
-    dockerProcess.stdin.write(request.input);
-    dockerProcess.stdin.end();
+    dockerProcess.stdin?.on("error", () => {});
+    dockerProcess.stdin?.end(request.input);
   });
 }
