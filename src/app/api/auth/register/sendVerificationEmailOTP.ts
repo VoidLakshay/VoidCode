@@ -1,6 +1,6 @@
 import crypto from "crypto";
-import { prisma } from "@/lib/prisma.js";
-import transporter from "./nodemailer.js";
+import { prisma } from "@/lib/prisma";
+import transporter from "./nodemailer";
 import bcrypt from "bcrypt";
 
 const sendVerificationEmailOtp = async (
@@ -26,6 +26,7 @@ const sendVerificationEmailOtp = async (
     data: {
       emailVerifyOtpHash: hashedOtp,
       emailVerifyOtpExpiry: otpExpiry,
+      emailVerifyOtpAttempts: 0, // fresh OTP = fresh attempts
     },
   });
 

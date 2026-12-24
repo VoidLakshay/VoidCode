@@ -1,12 +1,13 @@
 import { prisma } from "@/lib/prisma";
 import sendVerificationEmail from "../register/sendVerificationEmail";
+import sendVerificationEmailOtp from "../register/sendVerificationEmailOTP";
 
 export async function POST(req: Request) {
   try {
     const { email } = await req.json();
 
     // Validate email
-    if (!email) {
+    if (!email || typeof email !== "string") {
       return Response.json(
         {
           message: "Email is required",
@@ -15,10 +16,12 @@ export async function POST(req: Request) {
       );
     }
 
+    const normalizedEmail = email.trim().toLowerCase();
+
     // Find user
     const user = await prisma.user.findUnique({
       where: {
-        email: email.toLowerCase(),
+        email: normalizedEmail,
       },
     });
 
@@ -41,8 +44,9 @@ export async function POST(req: Request) {
       );
     }
 
-    // Generate new token + send email
+    // Generate and persist new token + send email (invalidates prior token)
     await sendVerificationEmail(user.id, user.email);
+    await sendVerificationEmailOtp(user.id, user.email);
 
     return Response.json(
       {
