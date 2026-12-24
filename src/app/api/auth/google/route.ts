@@ -6,7 +6,9 @@ import { NextRequest, NextResponse } from "next/server";
 // so a callback that this browser did not start is rejected.
 export async function GET(req: NextRequest) {
   const clientId = process.env.GOOGLE_CLIENT_ID;
-  const redirectUri = process.env.GOOGLE_CALLBACK_URL;
+  // Built from the address the student is actually on, so it is right on localhost and on
+  // Vercel without any env var. It must be listed in Google Cloud Console as a redirect URI.
+  const redirectUri = `${req.nextUrl.origin}/api/auth/google/callback`;
 
   if (!clientId || !redirectUri) {
     return NextResponse.redirect(new URL("/login?error=google_not_configured", req.nextUrl.origin));
