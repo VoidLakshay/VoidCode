@@ -30,6 +30,7 @@ model User {
   resetPasswordToken  String?
   updatedAt           DateTime       @updatedAt
   userName            String
+  role                String         @default("USER")
   submissions Submission[]
 }
 model Problem {
@@ -66,6 +67,7 @@ model Submission {
   verdict       String?
   executionTime Int?
   memoryUsed    Int?
+  details       Json?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
   user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)

@@ -55,6 +55,7 @@ export async function GET(
         verdict: true,
         executionTime: true,
         memoryUsed: true,
+        details: true,
         createdAt: true,
         updatedAt: true,
       },
