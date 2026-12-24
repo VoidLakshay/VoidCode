@@ -19,7 +19,7 @@ function sameString(a: string, b: string) {
 
 // Step 2: Google sends the user back here with ?code=...&state=...
 export async function GET(req: NextRequest) {
-  const origin = process.env.FRONTEND_URL ?? req.nextUrl.origin;
+  const origin = req.nextUrl.origin;
   const fail = (reason: string) => {
     const response = NextResponse.redirect(new URL(`/login?error=${reason}`, origin));
     response.cookies.delete("oauth_state");
@@ -51,7 +51,7 @@ export async function GET(req: NextRequest) {
         code,
         client_id: process.env.GOOGLE_CLIENT_ID ?? "",
         client_secret: process.env.GOOGLE_CLIENT_SECRET ?? "",
-        redirect_uri: process.env.GOOGLE_CALLBACK_URL ?? "",
+        redirect_uri: `${origin}/api/auth/google/callback`,
         grant_type: "authorization_code",
       }),
     });
