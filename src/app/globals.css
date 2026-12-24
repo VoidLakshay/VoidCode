@@ -3,14 +3,6 @@
 :root {
   --background: #090d12;
   --foreground: #e5e7eb;
-  --panel-bg: rgba(15, 22, 30, 0.9);
-  --panel-border: rgba(148, 163, 184, 0.25);
-  --panel-head: rgba(12, 16, 22, 0.95);
-  --muted: #a9b4c6;
-  --line: #dbe3ee;
-  --button-bg: rgba(255, 255, 255, 0.02);
-  --button-border: rgba(203, 213, 225, 0.22);
-  --footer-text: rgba(255, 255, 255, 0.66);
 }
 
 @theme inline {
@@ -26,6 +18,7 @@
 
 html {
   background: var(--background);
+  color-scheme: dark;
 }
 
 body {
@@ -43,188 +36,42 @@ select {
   font: inherit;
 }
 
-.page-shell {
-  min-height: 100vh;
-  background: #050b12;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-start;
-  padding: 28px 0 18px;
-}
-
-.content-wrap {
-  width: min(92vw, 1120px);
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
-  margin-top: 10px;
-}
-
-.repo-panel {
-  border: 1px solid var(--panel-border);
-  border-radius: 12px;
-  background: rgba(10, 17, 24, 0.86);
-  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.65);
-  overflow: hidden;
-}
-
-.panel-title {
-  margin: 0;
-  padding: 18px 20px 12px;
-  font-size: clamp(1.15rem, 1.2vw + 0.7rem, 2.05rem);
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  color: rgba(234, 240, 246, 0.98);
-}
-
-.code-panel {
-  position: relative;
-  border-top: 1px solid var(--panel-border);
-  background: rgba(15, 22, 30, 0.9);
-  padding: 18px 18px 14px;
-}
-
-.code-panel pre {
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-family: var(--font-geist-mono), monospace;
-  font-size: 1.02rem;
-  line-height: 1.75;
-  color: var(--line);
-}
-
-.line {
-  display: block;
-}
-
-.copy-button {
-  position: absolute;
-  right: 16px;
-  top: 14px;
-  width: 40px;
-  height: 40px;
-  border: 1px solid var(--button-border);
-  border-radius: 10px;
-  background: var(--button-bg);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: rgba(226, 232, 240, 0.85);
+button:not(:disabled) {
   cursor: pointer;
-  transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
-.copy-button:hover {
-  opacity: 0.92;
-  transform: translateY(-1px);
-}
-
-.copy-button svg {
-  width: 19px;
-  height: 19px;
-  fill: currentColor;
-}
-
-.tip-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 22px;
-  color: rgba(230, 236, 244, 0.78);
-  font-size: 1rem;
-  letter-spacing: -0.01em;
-}
-
-.tip-row svg {
-  width: 18px;
-  height: 18px;
-  fill: rgba(230, 236, 244, 0.78);
-}
-
-.bottom-bar {
-  width: min(100%, 1180px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  padding-top: 20px;
-  margin-top: 18px;
-  border-top: 1px solid rgba(148, 163, 184, 0.16);
-  color: var(--footer-text);
-  font-size: 0.79rem;
-}
-
-.footer-mark {
-  width: 20px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0.8;
-}
-
-.footer-mark svg {
-  width: 100%;
-  height: 100%;
-  fill: currentColor;
-}
-
-.footer-nav {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 10px 16px;
-  align-items: center;
-  text-align: center;
-}
-
-.footer-nav span {
-  white-space: nowrap;
-}
-
-@media (max-width: 640px) {
-  .page-shell {
-    padding-top: 20px;
+/* Shared building blocks */
+@layer components {
+  .card {
+    @apply rounded-xl border border-slate-700/60 bg-slate-900/50;
   }
 
-  .content-wrap {
-    width: min(92vw, 540px);
+  .input {
+    @apply w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20;
   }
 
-  .panel-title {
-    padding-inline: 14px;
-    font-size: 1.2rem;
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50;
   }
 
-  .code-panel {
-    padding: 16px 12px 10px;
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50;
   }
+}
 
-  .code-panel pre {
-    font-size: 0.88rem;
-  }
+/* Ducky's editor effects */
+.ducky-highlight {
+  background: rgba(250, 204, 21, 0.2);
+}
 
-  .copy-button {
-    right: 10px;
-    top: 10px;
-    width: 34px;
-    height: 34px;
-  }
+.ducky-ghost {
+  opacity: 0.55;
+  font-style: italic;
+  color: #6ee7b7;
+}
 
-  .tip-row {
-    width: min(92vw, 540px);
-    justify-content: center;
-    text-align: center;
-    flex-wrap: wrap;
-    font-size: 0.9rem;
-  }
-
-  .bottom-bar {
-    width: min(92vw, 540px);
-    flex-direction: column;
-  }
+/* Thin scrollbars for the panels */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #334155 transparent;
 }
