@@ -40,6 +40,11 @@ export async function GET(req: NextRequest) {
     const savedState = req.cookies.get("oauth_state")?.value;
 
     if (!code || !state || !savedState || !sameString(state, savedState)) {
+      console.error("Google login: state check failed", {
+        hasCode: !!code,
+        hasState: !!state,
+        hasSavedStateCookie: !!savedState,
+      });
       return fail("google_failed");
     }
 
@@ -57,7 +62,14 @@ export async function GET(req: NextRequest) {
     });
 
     if (!tokenRes.ok) {
-      console.error("Google token exchange failed:", tokenRes.status);
+      // Google explains itself, for example invalid_client or redirect_uri_mismatch.
+      const detail = await tokenRes.json().catch(() => ({}));
+      console.error(
+        "Google token exchange failed:",
+        tokenRes.status,
+        detail?.error,
+        detail?.error_description,
+      );
       return fail("google_failed");
     }
 
