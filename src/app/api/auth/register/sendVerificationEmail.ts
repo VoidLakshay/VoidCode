@@ -1,6 +1,6 @@
 import crypto from "crypto";
-import { prisma } from "@/lib/prisma.js";
-import transporter from "./nodemailer.js";
+import { prisma } from "@/lib/prisma";
+import transporter from "./nodemailer";
 
 const sendVerificationEmail = async (
   userId: string,
@@ -8,6 +8,7 @@ const sendVerificationEmail = async (
 ) => {
   const verifyToken = crypto.randomBytes(32).toString("hex");
 
+  // Persist the token and expiry before sending the email
   await prisma.user.update({
     where: {
       id: userId,
@@ -18,8 +19,11 @@ const sendVerificationEmail = async (
     },
   });
 
- const verifyUrl =
-`${process.env.FRONTEND_URL || "localhost:3000"}/verify/${verifyToken}`;
+  const frontendUrl = (
+    process.env.FRONTEND_URL || "http://localhost:3000"
+  ).replace(/\/+$/, "");
+
+  const verifyUrl = `${frontendUrl}/verify/${verifyToken}`;
 
   await transporter.sendMail({
     from: process.env.EMAIL_USER,

@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 
+
 const transporter =
   nodemailer.createTransport({
 
@@ -14,7 +15,7 @@ const transporter =
         process.env.EMAIL_PASS,
     },
   });
-transporter.verify((err, success) => {
+transporter.verify((err) => {
   if (err) {
     console.log("SMTP ERROR:", err);
   } else {
