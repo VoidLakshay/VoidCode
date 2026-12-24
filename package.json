@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "postinstall": "prisma generate",
+    "build": "prisma generate && next build",
     "start": "next start",
     "judge": "tsx judge-worker/index.ts",
     "mentor:scenarios": "tsx scripts/mentor-scenarios.ts",
