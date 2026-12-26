@@ -43,7 +43,7 @@ export default function ProblemTable({ problems }: { problems: ProblemRow[] }) {
           </div>
           <div className="h-2 overflow-hidden rounded-full bg-slate-800">
             <div
-              className="h-full rounded-full bg-emerald-500 transition-all"
+              className="h-full rounded-full bg-ink transition-all"
               style={{ width: `${(solvedCount / problems.length) * 100}%` }}
             />
           </div>
@@ -62,8 +62,8 @@ export default function ProblemTable({ problems }: { problems: ProblemRow[] }) {
             <button
               key={f}
               onClick={() => setFilter(f)}
-              className={`rounded-md px-3 py-1.5 text-sm transition ${
-                filter === f ? "bg-slate-700 text-white" : "text-slate-400 hover:text-slate-100"
+              className={`rounded-full px-3 py-1.5 text-sm transition ${
+                filter === f ? "bg-ink text-paper" : "text-slate-400 hover:text-slate-100"
               }`}
             >
               {f === "ALL" ? "All" : f.charAt(0) + f.slice(1).toLowerCase()}
@@ -118,7 +118,10 @@ function StatusIcon({ solved, attempted }: { solved: boolean; attempted: boolean
     return (
       <span title="Solved" className="text-emerald-400">
         <svg viewBox="0 0 20 20" className="h-5 w-5" fill="currentColor" aria-label="Solved">
-          <path d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.7-9.3a1 1 0 00-1.4-1.4L9 10.6 7.7 9.3a1 1 0 10-1.4 1.4l2 2a1 1 0 001.4 0l4-4z" />
+          <path
+            fillRule="evenodd"
+            d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.7-9.3a1 1 0 00-1.4-1.4L9 10.6 7.7 9.3a1 1 0 10-1.4 1.4l2 2a1 1 0 001.4 0l4-4z"
+          />
         </svg>
       </span>
     );

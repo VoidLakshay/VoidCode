@@ -143,7 +143,7 @@ export async function GET(req: NextRequest) {
     await prisma.user.update({ where: { id: user.id }, data: { refreshToken } });
 
     const next = req.cookies.get("oauth_next")?.value;
-    const target = next && next.startsWith("/") && !next.startsWith("//") ? next : "/problems";
+    const target = next && next.startsWith("/") && !next.startsWith("//") ? next : "/continue";
 
     const response = NextResponse.redirect(new URL(target, origin));
 

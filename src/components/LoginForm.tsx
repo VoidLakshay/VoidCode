@@ -44,7 +44,7 @@ export default function LoginForm({ errorCode, next }: { errorCode?: string; nex
       }
 
       // Full reload so the navbar picks up the session.
-      window.location.href = safeNext ?? "/problems";
+      window.location.href = safeNext ?? "/continue";
     } catch {
       setError("Network error");
     } finally {
@@ -59,7 +59,7 @@ export default function LoginForm({ errorCode, next }: { errorCode?: string; nex
       footer={
         <>
           New here?{" "}
-          <Link href="/register" className="text-emerald-400 hover:underline">
+          <Link href="/register" className="text-ink underline underline-offset-4 hover:opacity-70">
             Create an account
           </Link>
         </>
@@ -96,7 +96,7 @@ export default function LoginForm({ errorCode, next }: { errorCode?: string; nex
           <p className="text-sm text-slate-400">
             <Link
               href={`/register?verify=${encodeURIComponent(email)}`}
-              className="text-emerald-400 hover:underline"
+              className="text-ink underline underline-offset-4 hover:opacity-70"
             >
               Enter your verification code
             </Link>

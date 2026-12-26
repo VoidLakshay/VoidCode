@@ -1,30 +1,36 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { MentorAction, MentorMode } from "./config";
-import { guardReply } from "./guard";
+import {
+  isLightMode,
+  type LastRun,
+  type MentorAction,
+  type MentorMode,
+  type ProblemHistory,
+} from "./config";
+import { createStreamGuard, guardReply } from "./guard";
 import { MENTOR_NOTES } from "./notes";
 import { SYSTEM_PROMPT, buildContext, modeInstruction } from "./prompt";
 import type { ChatMessage } from "./request";
-import { TOOLS, WATCH_TOOLS } from "./tools";
+import { toolsFor } from "./tools";
 
 // Which model answers. Compared on the scenarios in scripts/mentor-scenarios.ts:
-// - chat (the student asked a question): Sonnet 5.5, good balance of quality and price.
+// - chat and result (a question, or a finished run): Sonnet 5.5, good balance of quality and price.
 // - watch and nudge (frequent, short): Haiku 5.5, about 15x cheaper and fine for a short check.
-// Override with MENTOR_MODEL (chat) and MENTOR_LIGHT_MODEL (watch, nudge) in .env.
+// Override with MENTOR_MODEL (chat, result) and MENTOR_LIGHT_MODEL (watch, nudge) in .env.
 // For the best hints at a higher price, set MENTOR_MODEL=claude-opus-5-5.
 // For the lowest price, set MENTOR_MODEL=claude-haiku-5-5.
 export const CHAT_MODEL = "claude-sonnet-5-5";
 export const LIGHT_MODEL = "claude-haiku-5-5";
 
 export function getMentorModel(mode: MentorMode): string {
-  return mode === "chat"
-    ? process.env.MENTOR_MODEL || CHAT_MODEL
-    : process.env.MENTOR_LIGHT_MODEL || LIGHT_MODEL;
+  return isLightMode(mode)
+    ? process.env.MENTOR_LIGHT_MODEL || LIGHT_MODEL
+    : process.env.MENTOR_MODEL || CHAT_MODEL;
 }
 
 // Models that can retry a refused request on another model by themselves (Haiku cannot).
 const REFUSAL_FALLBACK_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5"];
 
-export interface DuckyInput {
+export interface KeenInput {
   problem: {
     title: string;
     slug: string;
@@ -35,16 +41,18 @@ export interface DuckyInput {
   allProblems: { id: string; problemNumber: number; title: string }[];
   code: string;
   language: string;
-  verdict: string | null;
+  lastRun: LastRun | null;
+  /** Problems this student has run code on before (Keen's memory). */
+  progress: ProblemHistory[];
   cursorLine: number | null;
   mode: MentorMode;
   history: ChatMessage[];
 }
 
-export interface DuckyOutput {
+export interface KeenOutput {
   reply: string;
   actions: MentorAction[];
-  /** Watch mode only: Ducky looked and had nothing worth saying. Show nothing. */
+  /** Watch mode only: Keen looked and had nothing worth saying. Show nothing. */
   quiet: boolean;
   /** The reply contained a long block of code and guard.ts removed it. A sign the model was tricked. */
   leakBlocked: boolean;
@@ -66,10 +74,15 @@ function textOf(content: Anthropic.Beta.BetaContentBlock[]): string {
 // Talks to Claude and returns what the Workspace should show and do.
 // It has no database access: everything it needs is passed in, so the route and the
 // scenario script can both use it.
-export async function runDucky(
-  input: DuckyInput,
-  options: { model?: string; signal?: AbortSignal } = {},
-): Promise<DuckyOutput> {
+export async function runKeen(
+  input: KeenInput,
+  options: {
+    model?: string;
+    signal?: AbortSignal;
+    /** Called with each new piece of the reply while it is written. The returned reply is final. */
+    onText?: (text: string) => void;
+  } = {},
+): Promise<KeenOutput> {
   const model = options.model ?? getMentorModel(input.mode);
   const codeLines = input.code.split("\n");
 
@@ -80,7 +93,8 @@ export async function runDucky(
     constraints: input.problem.constraints,
     otherProblems: input.allProblems.map((p) => `${p.problemNumber}. ${p.title}`).join("; "),
     language: input.language,
-    verdict: input.verdict,
+    lastRun: input.lastRun,
+    progress: input.progress,
     cursorLine: input.cursorLine,
     code: input.code,
   });
@@ -110,8 +124,14 @@ export async function runDucky(
   const client = new Anthropic();
   const usage = { inputTokens: 0, outputTokens: 0 };
 
+  const tools = toolsFor(input.mode);
+
+  // Watch replies are not shown live: most of them are just "[quiet]".
+  const onText =
+    options.onText && input.mode !== "watch" ? createStreamGuard(options.onText) : null;
+
   const ask = async (turns: Anthropic.Beta.BetaMessageParam[]) => {
-    const result = await client.beta.messages.create(
+    const stream = client.beta.messages.stream(
       {
         model,
         max_tokens: 8000,
@@ -120,11 +140,15 @@ export async function runDucky(
           : {}),
         output_config: { effort: "low" },
         system,
-        tools: input.mode === "watch" ? WATCH_TOOLS : TOOLS,
+        tools,
         messages: turns,
       },
       { signal: options.signal },
     );
+
+    if (onText) stream.on("text", onText);
+
+    const result = await stream.finalMessage();
     usage.inputTokens += result.usage.input_tokens;
     usage.outputTokens += result.usage.output_tokens;
     return result;
@@ -146,7 +170,8 @@ export async function runDucky(
   const actions: MentorAction[] = [];
 
   for (const block of response.content) {
-    if (block.type !== "tool_use") {
+    // Only the tools offered in this mode count.
+    if (block.type !== "tool_use" || !tools.some((tool) => tool.name === block.name)) {
       continue;
     }
 
@@ -158,7 +183,7 @@ export async function runDucky(
       if (line !== null && line >= 1 && line <= codeLines.length) {
         actions.push({ type: "highlight_line", line });
       }
-    } else if (block.name === "suggest_line" && input.mode !== "watch") {
+    } else if (block.name === "suggest_line") {
       const afterLine = toInt(args.after_line);
       const text = typeof args.text === "string" ? args.text.split("\n")[0].trimEnd() : "";
       if (
@@ -170,9 +195,9 @@ export async function runDucky(
       ) {
         actions.push({ type: "suggest_line", afterLine, text });
       }
-    } else if (block.name === "run_tests" && input.mode !== "watch") {
+    } else if (block.name === "run_tests") {
       actions.push({ type: "run_tests" });
-    } else if (block.name === "open_problem" && input.mode !== "watch") {
+    } else if (block.name === "open_problem") {
       const number = toInt(args.problem_number);
       const target = input.allProblems.find((p) => p.problemNumber === number);
       if (target) {

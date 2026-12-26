@@ -1,4 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import type { MentorMode } from "./config";
 
 export const TOOLS: Anthropic.Beta.BetaTool[] = [
   {
@@ -47,5 +48,10 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
   },
 ];
 
-// In watch mode Ducky only points at a line. It must not submit, switch problems or write code.
-export const WATCH_TOOLS = TOOLS.filter((tool) => tool.name === "highlight_line");
+// Watch and result turns were not asked for, so Keen may only point at a line there. It must not
+// write code or switch problems, and running the tests after a result would loop forever.
+const POINTING_TOOLS = TOOLS.filter((tool) => tool.name === "highlight_line");
+
+export function toolsFor(mode: MentorMode): Anthropic.Beta.BetaTool[] {
+  return mode === "watch" || mode === "result" ? POINTING_TOOLS : TOOLS;
+}

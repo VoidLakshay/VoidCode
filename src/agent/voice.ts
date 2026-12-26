@@ -1,4 +1,4 @@
-// Browser-side helpers for Ducky's voice. No React in here, just small pure functions.
+// Browser-side helpers for Keen's voice. No React in here, just small pure functions.
 
 // What the microphone heard so far, as one sentence. Chrome may report several results.
 export function transcriptOf(results: ArrayLike<ArrayLike<{ transcript: string }>>): string {
@@ -39,8 +39,8 @@ function words(text: string): string[] {
     .filter(Boolean);
 }
 
-// While Ducky talks, the microphone can hear Ducky through the speakers. If most of the words
-// "heard" are words Ducky is saying, it is an echo, not the student.
+// While Keen talks, the microphone can hear Keen through the speakers. If most of the words
+// "heard" are words Keen is saying, it is an echo, not the student.
 export function isEcho(heard: string, spoken: string): boolean {
   const heardWords = words(heard);
   if (heardWords.length === 0) return true;
@@ -50,7 +50,7 @@ export function isEcho(heard: string, spoken: string): boolean {
   return hits / heardWords.length >= 0.6;
 }
 
-// A real interruption: at least two words, and not just Ducky's own voice coming back.
+// A real interruption: at least two words, and not just Keen's own voice coming back.
 export function isInterruption(heard: string, spoken: string): boolean {
   return words(heard).length >= 2 && !isEcho(heard, spoken);
 }

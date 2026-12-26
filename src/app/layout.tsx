@@ -20,13 +20,24 @@ export const metadata: Metadata = {
     template: "%s | VoidCode",
   },
   description:
-    "Solve coding problems in Python, Java, C++ and JavaScript, and get hints from Ducky, an AI mentor that never hands you the answer.",
+    "Solve coding problems in Python, Java, C++ and JavaScript, and get hints from Keen, an AI mentor that never hands you the answer.",
 };
+
+// Runs before the first paint, so a saved light theme never flashes dark.
+const RESTORE_THEME = `try{if(localStorage.getItem("theme")==="light")document.documentElement.dataset.theme="light"}catch{}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
-      <body className="flex min-h-full flex-col">
+    <html
+      lang="en"
+      // Browser extensions add attributes here before React loads.
+      suppressHydrationWarning
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+    >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: RESTORE_THEME }} />
+      </head>
+      <body suppressHydrationWarning className="flex min-h-full flex-col">
         <AuthProvider>
           <Navbar />
           <div className="flex flex-1 flex-col">{children}</div>

@@ -160,7 +160,7 @@ export default function RegisterForm() {
       footer={
         <>
           Already have an account?{" "}
-          <Link href="/login" className="text-emerald-400 hover:underline">
+          <Link href="/login" className="text-ink underline underline-offset-4 hover:opacity-70">
             Login
           </Link>
         </>

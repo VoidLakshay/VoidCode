@@ -1,7 +1,7 @@
 // Messages between the browser and the HD voice worker (livekit-agent/main.ts), sent as
 // LiveKit data packets. Shared so both sides agree on the shape.
 
-export const VOICE_TOPIC = "ducky";
+export const VOICE_TOPIC = "keen";
 
 // Worker -> browser
 export type WorkerMessage =
@@ -11,7 +11,7 @@ export type WorkerMessage =
 
 // Browser -> worker
 export type BrowserMessage =
-  | { t: "say"; text: string } // speak Ducky's reply
+  | { t: "say"; text: string } // speak Keen's reply
   | { t: "stop" }; // shut up now
 
 export function encodeMessage(message: WorkerMessage | BrowserMessage): Uint8Array<ArrayBuffer> {

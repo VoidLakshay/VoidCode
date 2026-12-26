@@ -126,7 +126,7 @@ export default function ForgotPasswordPage() {
       title="Forgot your password?"
       subtitle="We will email you a 6 digit code."
       footer={
-        <Link href="/login" className="text-emerald-400 hover:underline">
+        <Link href="/login" className="text-ink underline underline-offset-4 hover:opacity-70">
           Back to login
         </Link>
       }

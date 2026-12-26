@@ -16,13 +16,18 @@ import {
   type MentorAction,
   type MentorMode,
 } from "@/agent/config";
+import { askKeen } from "@/agent/client";
 import { connectLiveVoice, type LiveVoice } from "@/agent/liveVoice";
 import type { WorkerMessage } from "@/agent/liveProtocol";
 import { isEcho, isInterruption, rankVoice, toSpeakable, transcriptOf } from "@/agent/voice";
 import { apiFetch } from "@/lib/apiFetch";
+import { setLastProblem } from "@/lib/lastProblem";
+import { forgetChat, loadChat, saveChat } from "@/lib/savedChat";
 import { useAuth } from "@/components/AuthProvider";
 import { DifficultyBadge, VerdictBadge } from "@/components/badges";
+import KeenAvatar from "@/components/KeenAvatar";
 import TestResults from "@/components/TestResults";
+import { useTheme } from "@/components/theme";
 import type { SubmissionDetails } from "@/lib/submissionDetails";
 
 interface Problem {
@@ -113,6 +118,7 @@ int main() {
 const HIGHLIGHT_MS = 8000;
 
 export default function Workspace({ problem }: { problem: Problem }) {
+  const theme = useTheme();
   const router = useRouter();
   const { user, reload: reloadProgress } = useAuth();
 
@@ -125,6 +131,8 @@ export default function Workspace({ problem }: { problem: Problem }) {
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [thinking, setThinking] = useState(false);
+  // The reply Keen is writing right now. It joins `chat` once it is finished.
+  const [liveReply, setLiveReply] = useState("");
   const [speakReplies, setSpeakReplies] = useState(false);
   const [listening, setListening] = useState(false);
   const [call, setCall] = useState(false);
@@ -149,7 +157,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  // Voice call mode: keep listening, pause while Ducky talks.
+  // Voice call mode: keep listening, pause while Keen talks.
   const callRef = useRef(false);
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const voiceNameRef = useRef("");
@@ -168,11 +176,12 @@ export default function Workspace({ problem }: { problem: Problem }) {
   const busyRef = useRef(false);
   const submittingRef = useRef(false);
   const submitRef = useRef<() => Promise<void>>(async () => {});
+  const mountedRef = useRef(false);
   const nudgeRef = useRef<() => Promise<void>>(async () => {});
   const lastActivityRef = useRef(0);
   const nudgesRef = useRef(0);
   const nudgesDisabledRef = useRef(false);
-  // Barge-in: what Ducky is saying now, the request in flight, and which utterance is current.
+  // Barge-in: what Keen is saying now, the request in flight, and which utterance is current.
   const spokenTextRef = useRef("");
   const abortRef = useRef<AbortController | null>(null);
   const speakIdRef = useRef(0);
@@ -203,9 +212,14 @@ export default function Workspace({ problem }: { problem: Problem }) {
     lastEditRef.current = Date.now();
   }, [code]);
 
+  // "Start solving" on the home page comes back to this problem.
+  useEffect(() => setLastProblem(problem.id), [problem.id]);
+
   // Keep the student's code across reloads (per problem, all languages).
   const storageKey = `voidcode:code:${problem.id}`;
-  const restoredRef = useRef(false);
+  // State, not a ref: saving must wait for the render that already has the restored code,
+  // otherwise the starter code overwrites the saved one.
+  const [codeRestored, setCodeRestored] = useState(false);
 
   useEffect(() => {
     try {
@@ -221,21 +235,45 @@ export default function Workspace({ problem }: { problem: Problem }) {
     } catch {
       // Corrupt or blocked storage: start from the templates.
     }
-    restoredRef.current = true;
+    setCodeRestored(true);
   }, [storageKey]);
 
   useEffect(() => {
-    if (!restoredRef.current) return;
+    if (!codeRestored) return;
     try {
       localStorage.setItem(storageKey, JSON.stringify({ language, codes }));
     } catch {
       // Storage full or blocked: not worth bothering the student.
     }
-  }, [storageKey, language, codes]);
+  }, [codeRestored, storageKey, language, codes]);
+
+  // Keep the chat across reloads too. The user is known a moment after the page opens.
+  const userId = user?.id;
+
+  useEffect(() => {
+    if (!userId) return;
+    const saved = loadChat(userId, problem.id);
+    // Restoring from localStorage can only happen after mount.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setChat((current) => (current.length > 0 ? current : saved));
+  }, [userId, problem.id]);
+
+  useEffect(() => {
+    if (!userId) return;
+    const messages = chat.filter((m) => !m.error);
+    // An empty chat is either "not restored yet" or just cleared (see clearChat).
+    if (messages.length > 0) saveChat(userId, problem.id, messages);
+  }, [userId, problem.id, chat]);
+
+  function clearChat() {
+    stopKeen();
+    if (userId) forgetChat(userId, problem.id);
+    setChat([]);
+  }
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [chat, thinking]);
+  }, [chat, thinking, liveReply]);
 
   // ------------------------------------------------------------ editor effects
 
@@ -263,7 +301,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
       highlightRef.current = editor.createDecorationsCollection([
         {
           range: new monaco.Range(line, 1, line, 1),
-          options: { isWholeLine: true, className: "ducky-highlight" },
+          options: { isWholeLine: true, className: "keen-highlight" },
         },
       ]);
       editor.revealLineInCenterIfOutsideViewport(line);
@@ -287,7 +325,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
         {
           range: new monaco.Range(afterLine, column, afterLine, column),
           options: {
-            after: { content: `   \u21E5 ${text}`, inlineClassName: "ducky-ghost" },
+            after: { content: `   \u21E5 ${text}`, inlineClassName: "keen-ghost" },
           },
         },
       ]);
@@ -308,7 +346,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
     const column = model.getLineMaxColumn(suggestion.afterLine);
 
     acceptingRef.current = true;
-    editor.executeEdits("ducky", [
+    editor.executeEdits("keen", [
       {
         range: new monaco.Range(suggestion.afterLine, column, suggestion.afterLine, column),
         text: `\n${indent}${suggestion.text}`,
@@ -321,7 +359,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
   const handleMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
     monacoRef.current = monaco;
-    suggestKeyRef.current = editor.createContextKey<boolean>("duckySuggestion", false);
+    suggestKeyRef.current = editor.createContextKey<boolean>("keenSuggestion", false);
 
     // Ctrl/Cmd + Enter runs the tests.
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
@@ -330,8 +368,8 @@ export default function Workspace({ problem }: { problem: Problem }) {
       }
     });
 
-    // Tab accepts Ducky's ghost line, but only while one is showing.
-    editor.addCommand(monaco.KeyCode.Tab, acceptSuggestion, "duckySuggestion");
+    // Tab accepts Keen's ghost line, but only while one is showing.
+    editor.addCommand(monaco.KeyCode.Tab, acceptSuggestion, "keenSuggestion");
 
     editor.onDidChangeModelContent(() => {
       lastActivityRef.current = Date.now();
@@ -390,6 +428,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
 
         if (current.status === "COMPLETED" || current.status === "QUEUE_FAILED") {
           void reloadProgress();
+          if (current.status === "COMPLETED") void explainResult(id);
           return;
         }
       }
@@ -405,6 +444,28 @@ export default function Workspace({ problem }: { problem: Problem }) {
   useEffect(() => {
     submitRef.current = submit;
   });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Keen talks about the result by himself. If he is still answering or speaking, he first
+  // finishes that (for at most 20 seconds, after that the moment has passed).
+  async function explainResult(submissionId: string) {
+    for (let i = 0; i < 40 && (busyRef.current || speakingRef.current); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+
+    // The student left the page or started a newer run while we waited.
+    if (!mountedRef.current || submissionRef.current?.id !== submissionId) return;
+    if (nudgesDisabledRef.current || speakingRef.current) return;
+
+    await askMentor(null, "result");
+    lastActivityRef.current = Date.now(); // No idle nudge right after this.
+  }
 
   // ------------------------------------------------------------------ mentor
 
@@ -445,8 +506,8 @@ export default function Workspace({ problem }: { problem: Problem }) {
     }
   }
 
-  // Stop talking and drop the question Ducky is still working on.
-  function stopDucky() {
+  // Stop talking and drop the question Keen is still working on.
+  function stopKeen() {
     speakIdRef.current += 1;
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     speakingRef.current = false;
@@ -458,7 +519,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
   // ---------------------------------------------------------------- HD call
 
   // The student finished a sentence (heard by the worker). Answer it, cutting off any
-  // question Ducky is still working on.
+  // question Keen is still working on.
   function answerHeard(text: string, attempt = 0) {
     callActivityRef.current = Date.now();
     if (busyRef.current) {
@@ -475,7 +536,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
       answerHeard(message.text);
     } else if (message.t === "user_speaking") {
       callActivityRef.current = Date.now();
-      // The worker already stops Ducky's voice. Also drop the question he is working on.
+      // The worker already stops Keen's voice. Also drop the question he is working on.
       if (busyRef.current && !speakingRef.current) abortRef.current?.abort();
     } else if (message.t === "state") {
       const isSpeaking = message.state === "speaking";
@@ -551,17 +612,20 @@ export default function Workspace({ problem }: { problem: Problem }) {
     }
   }
 
-  // question === null means: Ducky speaks first (idle nudge).
-  async function askMentor(question: string | null, silentMode: "nudge" | "watch" = "nudge") {
+  // question === null means: Keen speaks first, and `unasked` says why.
+  async function askMentor(
+    question: string | null,
+    unasked: Exclude<MentorMode, "chat"> = "nudge",
+  ) {
     if (busyRef.current) {
       return;
     }
 
-    const isNudge = question === null;
-    const mode: MentorMode = isNudge ? silentMode : "chat";
+    const isUnasked = question === null;
+    const mode: MentorMode = isUnasked ? unasked : "chat";
     let history = chatRef.current;
 
-    if (!isNudge) {
+    if (!isUnasked) {
       history = [...history, { role: "user", content: question }];
       setChat(history);
       setChatInput("");
@@ -573,59 +637,56 @@ export default function Workspace({ problem }: { problem: Problem }) {
     abortRef.current = controller;
 
     try {
-      const res = await apiFetch("/api/mentor", {
-        method: "POST",
-        signal: controller.signal,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const answer = await askKeen(
+        {
           problemId: problem.id,
           code: codeRef.current,
           language: languageRef.current,
-          verdict: submissionRef.current?.verdict ?? submissionRef.current?.status ?? undefined,
           cursorLine: editorRef.current?.getPosition()?.lineNumber,
           mode,
-          // The server adds the editor state to the last turn.
+          // The server adds the editor state, the last run and the student's history.
           messages: history
             .filter((m) => !m.error)
             .slice(-19)
             .map(({ role, content }) => ({ role, content })),
-        }),
-      });
+        },
+        { signal: controller.signal, onText: setLiveReply },
+      );
 
-      const data = await res.json().catch(() => ({}));
-
-      if (isNudge) {
-        // Nudges and Watch are best effort: stay quiet when they fail.
-        if (res.status === 401 || res.status === 503) {
-          nudgesDisabledRef.current = true;
+      if (isUnasked) {
+        // Nobody asked, so Keen stays quiet when it fails. Not logged in, not configured or out
+        // of daily calls: stop trying on this page.
+        if (!answer.ok) {
+          nudgesDisabledRef.current ||= [401, 429, 503].includes(answer.status);
+          return;
         }
-        if (!res.ok || data.quiet) return;
+        if (answer.quiet) return;
       }
 
-      const reply: string =
-        res.status === 401
-          ? "Login first to talk to Ducky."
-          : res.ok
-            ? data.reply
-            : (data.message ?? "Ducky is not available right now.");
+      const reply = answer.ok
+        ? answer.reply
+        : answer.status === 401
+          ? "Login first to talk to Keen."
+          : answer.message;
 
-      setChat([...history, { role: "assistant", content: reply, error: !res.ok }]);
+      setChat([...history, { role: "assistant", content: reply, error: !answer.ok }]);
 
-      if (res.ok) {
+      if (answer.ok) {
         speak(reply);
-        runActions((data.actions ?? []) as MentorAction[]);
+        runActions(answer.actions);
       }
     } catch (error) {
       // The student cut in or pressed Stop: nothing to show.
       if (error instanceof DOMException && error.name === "AbortError") return;
-      if (!isNudge) {
+      if (!isUnasked) {
         setChat([...history, { role: "assistant", content: "Network error.", error: true }]);
       }
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
       busyRef.current = false;
       setThinking(false);
-      // In a voice call, go back to listening (no-op while Ducky is speaking).
+      setLiveReply("");
+      // In a voice call, go back to listening (no-op while Keen is speaking).
       resumeCall();
     }
   }
@@ -634,7 +695,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
     nudgeRef.current = () => askMentor(null);
   });
 
-  // Ducky speaks first after a quiet period, at most MAX_NUDGES_PER_PROBLEM times.
+  // Keen speaks first after a quiet period, at most MAX_NUDGES_PER_PROBLEM times.
   useEffect(() => {
     lastActivityRef.current = Date.now();
 
@@ -659,7 +720,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
     return () => clearInterval(timer);
   }, []);
 
-  // Watch mode: after a typing pause, Ducky looks at the code and may point at one thing.
+  // Watch mode: after a typing pause, Keen looks at the code and may point at one thing.
   useEffect(() => {
     watchRunRef.current = async () => {
       watchReviewsRef.current += 1;
@@ -747,7 +808,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
       return;
     }
 
-    // Stop Ducky from talking over the student.
+    // Stop Keen from talking over the student.
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
@@ -795,7 +856,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
       return;
     }
 
-    // Ducky is still answering the last question: try again shortly instead of losing this.
+    // Keen is still answering the last question: try again shortly instead of losing this.
     if (busyRef.current) {
       silenceTimerRef.current = setTimeout(flushSpeech, 500);
       return;
@@ -822,15 +883,15 @@ export default function Workspace({ problem }: { problem: Problem }) {
     // Keep the latest version of what was heard in this round. Any sound means the student is
     // still talking, so hold back the pending question.
     let heard = "";
-    // A round that started while Ducky talked and only contains his own voice is thrown away.
+    // A round that started while Keen talked and only contains his own voice is thrown away.
     let echoRound = false;
     recognition.onresult = (event) => {
       const text = transcriptOf(event.results);
       if (speakingRef.current || busyRef.current) {
         if (isInterruption(text, spokenTextRef.current)) {
-          // The student is talking over Ducky: stop his voice and the question he is on.
+          // The student is talking over Keen: stop his voice and the question he is on.
           echoRound = false;
-          stopDucky();
+          stopKeen();
         } else {
           echoRound = isEcho(text, spokenTextRef.current) || echoRound;
           if (echoRound) return;
@@ -905,7 +966,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
-    stopDucky();
+    stopKeen();
     setCall(false);
     setSpeaking(false);
     setListening(false);
@@ -1065,7 +1126,15 @@ export default function Workspace({ problem }: { problem: Problem }) {
         <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-slate-700/60">
           <Editor
             height="100%"
-            theme="vs-dark"
+            theme={theme === "light" ? "vs" : "void"}
+            beforeMount={(monaco) =>
+              monaco.editor.defineTheme("void", {
+                base: "vs-dark",
+                inherit: true,
+                rules: [],
+                colors: { "editor.background": "#0a0a0a", "editorGutter.background": "#0a0a0a" },
+              })
+            }
             language={monacoLanguage}
             value={code}
             onMount={handleMount}
@@ -1093,7 +1162,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
               {!user && (
                 <Link
                   href={`/login?next=${encodeURIComponent(`/problems/${problem.id}`)}`}
-                  className="text-emerald-400 underline"
+                  className="text-ink underline"
                 >
                   Login
                 </Link>
@@ -1123,7 +1192,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
               )}
               {verdict && verdict !== "ACCEPTED" && (
                 <p className="text-slate-400">
-                  {VERDICT_HELP[verdict] ?? "Something went wrong."} Ask Ducky if you are stuck.
+                  {VERDICT_HELP[verdict] ?? "Something went wrong."} Ask Keen if you are stuck.
                 </p>
               )}
               {submission.status === "QUEUE_FAILED" && (
@@ -1139,50 +1208,59 @@ export default function Workspace({ problem }: { problem: Problem }) {
 
       {/* Mentor */}
       <section className="card flex min-h-96 min-w-0 flex-col lg:min-h-0">
-        <div className="flex items-center justify-between border-b border-slate-700/60 px-4 py-3">
-          <div className="flex items-center gap-2">
-            <span
-              className="grid h-7 w-7 place-items-center rounded-full bg-amber-400/90 text-sm"
-              aria-hidden
-            >
-              🦆
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-700/60 px-4 py-3">
+          <div className="mr-auto flex items-center gap-2">
+            <span className="grayscale">
+              <KeenAvatar />
             </span>
             <div className="leading-tight">
-              <h2 className="text-sm font-semibold">Ducky</h2>
+              <h2 className="text-sm font-semibold">Keen</h2>
               <p className="text-[11px] text-slate-500">Your mentor. Hints, not answers.</p>
             </div>
           </div>
-          <label
-            className="flex items-center gap-1.5 text-xs text-slate-400"
-            title="Ducky reads your code while you type and nudges you when you drift. Sends your code to the mentor."
-          >
-            <input
-              type="checkbox"
-              checked={watch}
-              onChange={(e) => setWatch(e.target.checked)}
-              className="accent-emerald-500"
-            />
-            Watch
-          </label>
           {(speaking || (thinking && !call)) && (
-            <button type="button" onClick={stopDucky} className="btn-ghost px-2 py-0.5 text-xs">
+            <button type="button" onClick={stopKeen} className="btn-ghost px-2 py-0.5 text-xs">
               Stop
             </button>
           )}
-          <label className="flex items-center gap-1.5 text-xs text-slate-400">
-            <input
-              type="checkbox"
-              checked={speakReplies}
-              onChange={(e) => {
-                setSpeakReplies(e.target.checked);
-                if (!e.target.checked && "speechSynthesis" in window) {
-                  window.speechSynthesis.cancel();
-                }
-              }}
-              className="accent-emerald-500"
-            />
-            Read aloud
-          </label>
+          {chat.length > 0 && (
+            <button
+              type="button"
+              onClick={clearChat}
+              title="Delete this chat and start again"
+              className="btn-ghost px-2 py-0.5 text-xs"
+            >
+              Clear
+            </button>
+          )}
+          <div className="flex basis-full items-center gap-4">
+            <label
+              className="flex shrink-0 items-center gap-1.5 text-xs text-slate-400"
+              title="Keen reads your code while you type and nudges you when you drift. Sends your code to the mentor."
+            >
+              <input
+                type="checkbox"
+                checked={watch}
+                onChange={(e) => setWatch(e.target.checked)}
+                className="accent-ink"
+              />
+              Watch
+            </label>
+            <label className="flex shrink-0 items-center gap-1.5 text-xs text-slate-400">
+              <input
+                type="checkbox"
+                checked={speakReplies}
+                onChange={(e) => {
+                  setSpeakReplies(e.target.checked);
+                  if (!e.target.checked && "speechSynthesis" in window) {
+                    window.speechSynthesis.cancel();
+                  }
+                }}
+                className="accent-ink"
+              />
+              Read aloud
+            </label>
+          </div>
         </div>
 
         {(speakReplies || call) && voices.length > 1 && (
@@ -1214,7 +1292,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
           {chat.length === 0 && (
             <div className="space-y-3">
               <p className="text-slate-400">
-                Stuck? Ask below, or just pause for a bit and Ducky will check in. If a grey line
+                Stuck? Ask below, or just pause for a bit and Keen will check in. If a grey line
                 shows up in the editor, press Tab to accept it.
               </p>
               <div className="flex flex-wrap gap-2">
@@ -1223,7 +1301,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
                     key={suggestion}
                     onClick={() => void askMentor(suggestion)}
                     disabled={thinking}
-                    className="rounded-full border border-slate-700 px-3 py-1 text-xs text-slate-300 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+                    className="rounded-full border border-slate-700 px-3 py-1 text-xs text-slate-300 transition hover:border-ink hover:text-ink disabled:opacity-50"
                   >
                     {suggestion}
                   </button>
@@ -1238,15 +1316,21 @@ export default function Workspace({ problem }: { problem: Problem }) {
               className={
                 message.role === "user"
                   ? "ml-8 whitespace-pre-wrap rounded-2xl rounded-br-sm bg-slate-700/70 px-3 py-2"
-                  : "mr-8 whitespace-pre-wrap rounded-2xl rounded-bl-sm bg-emerald-900/30 px-3 py-2"
+                  : "mr-8 whitespace-pre-wrap rounded-2xl rounded-bl-sm bg-slate-900 px-3 py-2"
               }
             >
               {message.content}
             </p>
           ))}
 
-          {thinking && (
-            <p className="mr-8 inline-flex gap-1 rounded-2xl bg-emerald-900/20 px-3 py-2 text-slate-400">
+          {liveReply && (
+            <p className="mr-8 whitespace-pre-wrap rounded-2xl rounded-bl-sm bg-slate-900 px-3 py-2">
+              {liveReply}
+            </p>
+          )}
+
+          {thinking && !liveReply && (
+            <p className="mr-8 inline-flex gap-1 rounded-2xl bg-slate-900 px-3 py-2 text-slate-400">
               <span className="animate-bounce">.</span>
               <span className="animate-bounce [animation-delay:150ms]">.</span>
               <span className="animate-bounce [animation-delay:300ms]">.</span>
@@ -1256,22 +1340,22 @@ export default function Workspace({ problem }: { problem: Problem }) {
         </div>
 
         {watch && !call && !hd && (
-          <div className="flex items-center gap-2 border-t border-slate-700/60 bg-sky-900/10 px-4 py-1.5 text-xs text-sky-300">
-            <span className="h-2 w-2 animate-pulse rounded-full bg-sky-400" />
-            Watching your code. Ducky speaks up only when something looks off.
+          <div className="flex items-center gap-2 border-t border-slate-700/60 px-4 py-1.5 text-xs text-slate-400">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-ink" />
+            Watching your code. Keen speaks up only when something looks off.
           </div>
         )}
 
         {(call || hd) && (
-          <div className="flex items-center gap-2 border-t border-slate-700/60 bg-emerald-900/10 px-4 py-2 text-xs text-emerald-300">
+          <div className="flex items-center gap-2 border-t border-slate-700/60 px-4 py-2 text-xs text-slate-300">
             <span
               className={`h-2 w-2 rounded-full ${speaking ? "bg-amber-400" : thinking ? "bg-sky-400" : "animate-pulse bg-emerald-400"}`}
             />
             {speaking
-              ? "Ducky is speaking..."
+              ? "Keen is speaking..."
               : thinking
-                ? "Ducky is thinking..."
-                : "Listening. Talk any time, even over Ducky."}
+                ? "Keen is thinking..."
+                : "Listening. Talk any time, even over Keen."}
           </div>
         )}
 
@@ -1282,7 +1366,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
               void askMentor(chatInput.trim());
             }
           }}
-          className="flex gap-2 border-t border-slate-700/60 p-3"
+          className="flex flex-wrap gap-2 border-t border-slate-700/60 p-3"
         >
           <input
             value={chatInput}
@@ -1291,13 +1375,14 @@ export default function Workspace({ problem }: { problem: Problem }) {
               setChatInput(e.target.value);
             }}
             placeholder="Ask for a hint..."
-            className="input min-w-0 flex-1"
+            maxLength={2000}
+            className="input"
           />
           <button
             type="button"
             disabled={hd || hdConnecting}
             onClick={call ? endCall : startCall}
-            title={call ? "End the voice call" : "Talk to Ducky hands-free"}
+            title={call ? "End the voice call" : "Talk to Keen hands-free"}
             className={`btn-ghost px-3 ${call ? "border-rose-500 text-rose-400" : ""}`}
           >
             {call ? "End call" : "Call"}
@@ -1330,7 +1415,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
           <button
             type="submit"
             disabled={thinking || !chatInput.trim()}
-            className="btn-primary px-3"
+            className="btn-primary ml-auto px-4"
           >
             Send
           </button>

@@ -16,8 +16,7 @@ export default function VerifyEmailPage() {
 
   // Support both lowercase 'token' and uppercase 'Token' in case of routing conventions
   const rawToken =
-    params?.token ??
-    (params as Record<string, string | string[] | undefined> | null)?.Token;
+    params?.token ?? (params as Record<string, string | string[] | undefined> | null)?.Token;
   const token =
     typeof rawToken === "string"
       ? rawToken.trim()
@@ -46,10 +45,7 @@ export default function VerifyEmailPage() {
 
     async function executeVerification(currentToken: string) {
       // Reuse existing promise if already in flight or created for this token
-      if (
-        !activeVerificationRef.current ||
-        activeVerificationRef.current.token !== currentToken
-      ) {
+      if (!activeVerificationRef.current || activeVerificationRef.current.token !== currentToken) {
         const fetchPromise = fetch(
           `/api/auth/verify-email?token=${encodeURIComponent(currentToken)}`,
           {
@@ -65,8 +61,7 @@ export default function VerifyEmailPage() {
             return {
               ok: false,
               data: {
-                message:
-                  "Something went wrong while verifying your email. Please try again.",
+                message: "Something went wrong while verifying your email. Please try again.",
               },
             };
           });
@@ -85,8 +80,7 @@ export default function VerifyEmailPage() {
         if (!result.ok) {
           setState("error");
           setMessage(
-            result.data.message ||
-              "Invalid verification link. Please request a new email.",
+            result.data.message || "Invalid verification link. Please request a new email.",
           );
           return;
         }
@@ -100,9 +94,7 @@ export default function VerifyEmailPage() {
       } catch {
         if (!isMounted) return;
         setState("error");
-        setMessage(
-          "Something went wrong while verifying your email. Please try again.",
-        );
+        setMessage("Something went wrong while verifying your email. Please try again.");
       }
     }
 
@@ -119,14 +111,10 @@ export default function VerifyEmailPage() {
     : message;
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-gray-950 px-4 text-white">
-      <section className="w-full max-w-md rounded-2xl border border-gray-800 bg-gray-900 p-8 text-center">
+    <main className="flex min-h-screen items-center justify-center px-4">
+      <section className="w-full max-w-md card p-8 text-center">
         <div className="mb-4 text-4xl">
-          {currentState === "success"
-            ? "✅"
-            : currentState === "error"
-              ? "❌"
-              : "✉️"}
+          {currentState === "success" ? "✅" : currentState === "error" ? "❌" : "✉️"}
         </div>
 
         <h1 className="mb-3 text-2xl font-bold">
@@ -137,7 +125,7 @@ export default function VerifyEmailPage() {
               : "Email Verification"}
         </h1>
 
-        <p role="status" aria-live="polite" className="text-gray-300">
+        <p role="status" aria-live="polite" className="text-slate-300">
           {currentMessage}
         </p>
 
@@ -145,7 +133,7 @@ export default function VerifyEmailPage() {
           <button
             type="button"
             onClick={() => router.replace("/login")}
-            className="mt-6 rounded-lg bg-white px-5 py-2 font-medium text-gray-950 transition hover:bg-gray-200"
+            className="mt-6 btn-primary"
           >
             Go to Login
           </button>

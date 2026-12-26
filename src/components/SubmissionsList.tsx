@@ -106,7 +106,7 @@ export default function SubmissionsList({ titles }: { titles: Record<string, str
             {rows.map((row) => (
               <tr key={row.id} className="hover:bg-slate-800/40">
                 <td className="px-4 py-3">
-                  <Link href={`/problems/${row.problemId}`} className="hover:text-emerald-300">
+                  <Link href={`/problems/${row.problemId}`} className="hover:underline">
                     {titles[row.problemId] ?? "Unknown problem"}
                   </Link>
                 </td>

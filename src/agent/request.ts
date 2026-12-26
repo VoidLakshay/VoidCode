@@ -6,7 +6,6 @@ export interface MentorRequest {
   problemId: string;
   code: string;
   language: string;
-  verdict: string | null;
   cursorLine: number | null;
   mode: MentorMode;
   history: ChatMessage[];
@@ -40,21 +39,22 @@ function parseMessages(value: unknown, needsStudentLast: boolean): ChatMessage[]
       (item.role !== "user" && item.role !== "assistant") ||
       typeof item.content !== "string" ||
       !item.content.trim() ||
-      item.content.length > MAX_MESSAGE_CHARS
+      (item.role === "user" && item.content.length > MAX_MESSAGE_CHARS)
     ) {
       return null;
     }
 
-    messages.push({ role: item.role, content: item.content });
+    // Keen's own older replies are only shortened: refusing them would block the whole chat.
+    messages.push({ role: item.role, content: item.content.slice(0, MAX_MESSAGE_CHARS) });
   }
 
-  // The chat can start with Ducky's own nudge. The API wants the first turn from the student,
+  // The chat can start with Keen's own nudge. The API wants the first turn from the student,
   // so put a short placeholder in front instead of rejecting the whole request.
   if (messages[0].role !== "user") {
     messages.unshift({ role: "user", content: "(The student opened the problem.)" });
   }
 
-  // A normal turn ends with the student's question. Nudge and watch turns are added by the server.
+  // A chat turn ends with the student's question. For the other modes the server adds the turn.
   if (needsStudentLast && messages[messages.length - 1].role !== "user") {
     return null;
   }
@@ -71,11 +71,7 @@ export function parseRequest(body: unknown): MentorRequest | { error: string; st
   const b = body as Record<string, unknown>;
 
   const mode: MentorMode =
-    b.mode === "watch" || b.mode === "nudge" || b.mode === "chat"
-      ? b.mode
-      : b.nudge === true
-        ? "nudge"
-        : "chat";
+    b.mode === "watch" || b.mode === "nudge" || b.mode === "result" ? b.mode : "chat";
 
   const history = parseMessages(b.messages, mode === "chat");
 
@@ -96,7 +92,6 @@ export function parseRequest(body: unknown): MentorRequest | { error: string; st
     problemId: b.problemId,
     code: b.code,
     language: b.language,
-    verdict: typeof b.verdict === "string" ? b.verdict : null,
     cursorLine: toInt(b.cursorLine),
     mode,
     history,

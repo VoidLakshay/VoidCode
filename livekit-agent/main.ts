@@ -1,9 +1,9 @@
-// HD voice worker for Ducky: the ears and the mouth only.
+// HD voice worker for Keen: the ears and the mouth only.
 //
 //   student's mic -> speech-to-text -> "heard" message -> browser -> /api/mentor (Claude)
 //   Claude's reply -> "say" message -> text-to-speech -> student's speakers
 //
-// The thinking stays in the Next.js app (src/agent/ducky.ts), so login, the editor context,
+// The thinking stays in the Next.js app (src/agent/keen.ts), so login, the editor context,
 // the tools and the prompt-injection guards all stay in one place. This worker has no LLM.
 // LiveKit handles the hard voice parts: noise, echo, turn detection and real barge-in.
 //
@@ -26,10 +26,10 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: resolve(here, "../.env") });
 
-const TTS_MODEL = process.env.DUCKY_TTS_MODEL ?? "cartesia/sonic-3";
+const TTS_MODEL = process.env.KEEN_TTS_MODEL ?? "cartesia/sonic-3";
 // A default Cartesia voice from the LiveKit docs. Pick another in play.cartesia.ai/voices.
-const TTS_VOICE = process.env.DUCKY_TTS_VOICE ?? "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc";
-const STT_MODEL = process.env.DUCKY_STT_MODEL ?? "deepgram/nova-3";
+const TTS_VOICE = process.env.KEEN_TTS_VOICE ?? "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc";
+const STT_MODEL = process.env.KEEN_STT_MODEL ?? "deepgram/nova-3";
 
 export default defineAgent({
   entry: async (ctx) => {

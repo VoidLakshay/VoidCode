@@ -38,7 +38,7 @@ export async function POST(req: NextRequest) {
   }
 
   // One private room per user and session: nobody else can join it with this ticket.
-  const room = `ducky-${user.id}-${Date.now().toString(36)}`;
+  const room = `keen-${user.id}-${Date.now().toString(36)}`;
   const ticket = new AccessToken(apiKey, apiSecret, {
     identity: user.id,
     name: user.name,

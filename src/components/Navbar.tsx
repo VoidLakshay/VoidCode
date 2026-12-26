@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/components/AuthProvider";
+import ThemeToggle from "@/components/ThemeToggle";
 
 const LINKS = [
   { href: "/problems", label: "Problems" },
@@ -11,17 +12,17 @@ const LINKS = [
 
 export default function Navbar() {
   const pathname = usePathname();
+  const home = pathname === "/"; // the page itself carries the name
   const { user, loading, logout } = useAuth();
 
   return (
-    <header className="sticky top-0 z-40 h-14 border-b border-slate-800 bg-[#090d12]/90 backdrop-blur">
-      <div className="mx-auto flex h-full w-full max-w-6xl items-center gap-6 px-4">
-        <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
-          <span className="grid h-7 w-7 place-items-center rounded-md bg-emerald-500 font-mono text-sm font-bold text-slate-950">
-            V
-          </span>
-          VoidCode
-        </Link>
+    <header className="sticky top-0 z-40 h-14 border-b border-ink/15 bg-paper">
+      <div className="mx-auto flex h-full w-full max-w-6xl items-center gap-2 px-3 sm:gap-6 sm:px-4">
+        {!home && (
+          <Link href="/" className="shrink-0 font-semibold tracking-tight">
+            VoidCode
+          </Link>
+        )}
 
         <nav className="flex items-center gap-1 text-sm">
           {LINKS.map((link) => {
@@ -30,8 +31,8 @@ export default function Navbar() {
               <Link
                 key={link.href}
                 href={link.href}
-                className={`rounded-md px-3 py-1.5 transition ${
-                  active ? "bg-slate-800 text-white" : "text-slate-400 hover:text-slate-100"
+                className={`rounded-full px-2 py-1.5 transition max-[429px]:px-1.5 sm:px-3 ${
+                  active ? "bg-slate-800 text-ink" : "text-ink/60 hover:text-ink"
                 }`}
               >
                 {link.label}
@@ -40,12 +41,13 @@ export default function Navbar() {
           })}
         </nav>
 
-        <div className="ml-auto flex items-center gap-3 text-sm">
+        <div className="ml-auto flex items-center gap-2 sm:gap-3 text-sm">
+          <ThemeToggle />
           {loading ? (
             <span className="h-7 w-24 animate-pulse rounded-md bg-slate-800" />
           ) : user ? (
             <>
-              <span className="flex items-center gap-2 text-slate-300">
+              <span className="flex items-center gap-2 text-slate-300 max-[429px]:hidden">
                 <span className="grid h-7 w-7 place-items-center rounded-full bg-slate-700 text-xs font-semibold uppercase">
                   {user.userName.charAt(0)}
                 </span>
@@ -57,10 +59,13 @@ export default function Navbar() {
             </>
           ) : (
             <>
-              <Link href="/login" className="text-slate-300 hover:text-white">
+              <Link href="/login" className="text-ink/80 transition-colors hover:text-ink">
                 Login
               </Link>
-              <Link href="/register" className="btn-primary px-3 py-1.5">
+              <Link
+                href="/register"
+                className="btn-primary whitespace-nowrap px-3 py-1.5 max-[429px]:hidden"
+              >
                 Sign up
               </Link>
             </>
