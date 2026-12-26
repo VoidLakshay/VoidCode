@@ -1,6 +1,9 @@
 import { prisma } from "@/lib/prisma";
 import { verifyAccessToken } from "@/lib/jwt";
 import { publishSubmission } from "@/lib/rabbitmq";
+import { formatWait, hitRateLimit, tooManyRequests } from "@/lib/rateLimit";
+
+const SUBMISSIONS_PER_MINUTE = 10;
 
 export async function POST(req: Request) {
   try {
@@ -107,7 +110,17 @@ export async function POST(req: Request) {
       );
     }
 
-    // 9. Create submission
+    // 9. Every submission starts Docker containers, so limit them per user
+    const limit = await hitRateLimit(`submit:${userId}`, SUBMISSIONS_PER_MINUTE, 60);
+
+    if (!limit.allowed) {
+      return tooManyRequests(
+        `Too many runs. Try again in ${formatWait(limit.retryAfter)}.`,
+        limit.retryAfter,
+      );
+    }
+
+    // 10. Create submission
     const submission = await prisma.submission.create({
       data: {
         userId,
@@ -135,7 +148,7 @@ export async function POST(req: Request) {
   );
 }
 
-    // 10. Response
+    // 11. Response
    return Response.json(
   {
     message: "Submission queued successfully",

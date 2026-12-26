@@ -2,6 +2,11 @@ import crypto from "crypto";
 import bcrypt from "bcrypt";
 import { prisma } from "@/lib/prisma";
 import transporter from "../register/nodemailer";
+import { formatWait, hitRateLimit, tooManyRequests } from "@/lib/rateLimit";
+
+// Stops someone from flooding another person's inbox.
+const MAX_EMAILS = 5;
+const EMAIL_WINDOW_SECONDS = 15 * 60;
 
 export async function POST(req: Request) {
   try {
@@ -28,6 +33,19 @@ export async function POST(req: Request) {
           message: "User not found",
         },
         { status: 404 }
+      );
+    }
+
+    const limit = await hitRateLimit(
+      `reset-otp-email:${user.id}`,
+      MAX_EMAILS,
+      EMAIL_WINDOW_SECONDS,
+    );
+
+    if (!limit.allowed) {
+      return tooManyRequests(
+        `Too many codes requested. Try again in ${formatWait(limit.retryAfter)}.`,
+        limit.retryAfter,
       );
     }
 

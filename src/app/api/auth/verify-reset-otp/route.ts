@@ -1,5 +1,10 @@
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcrypt";
+import { formatWait, hitRateLimit, tooManyRequests } from "@/lib/rateLimit";
+
+// Counted per account, not per OTP: asking for a new OTP does not give new guesses.
+const MAX_ATTEMPTS = 5;
+const ATTEMPT_WINDOW_SECONDS = 15 * 60;
 
 export async function POST(req: Request) {
   try {
@@ -58,6 +63,20 @@ export async function POST(req: Request) {
           message: "Invalid or expired OTP",
         },
         { status: 400 },
+      );
+    }
+
+    // Count the attempt before comparing, so parallel guesses are counted too
+    const limit = await hitRateLimit(
+      `reset-otp:${user.id}`,
+      MAX_ATTEMPTS,
+      ATTEMPT_WINDOW_SECONDS,
+    );
+
+    if (!limit.allowed) {
+      return tooManyRequests(
+        `Too many attempts. Try again in ${formatWait(limit.retryAfter)}.`,
+        limit.retryAfter,
       );
     }
 

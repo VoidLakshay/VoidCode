@@ -1,10 +1,15 @@
 import { prisma } from "@/lib/prisma";
+import { requireAdmin } from "@/lib/session";
 
+// Admins only: adds a test case to the problem.
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
+
     const { id } = await params;
 
     // 1. Check problem
@@ -148,11 +153,15 @@ export async function GET(
     );
   }
 }
+// Admins only. Here [id] is the id of the test case, not of the problem.
 export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
+
     // 1. Get test case ID from URL
     const { id } = await params;
 

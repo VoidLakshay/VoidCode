@@ -1,7 +1,12 @@
 import { prisma } from "@/lib/prisma";
+import { requireAdmin } from "@/lib/session";
 
+// Admins only: creates a problem.
 export async function POST(req: Request) {
   try {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
+
     // 1. Parse request body
     const body = await req.json();
 

@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { requireAdmin } from "@/lib/session";
 
 export async function GET(
   req: Request,
@@ -40,11 +41,15 @@ export async function GET(
   }
 }
 
+// Admins only: also deletes the problem's test cases and submissions.
 export async function DELETE(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
+
     const { id } = await params;
 
     const problem = await prisma.problem.findUnique({
@@ -85,11 +90,15 @@ export async function DELETE(
   }
 }
 
+// Admins only.
 export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
+
     const { id } = await params;
     const body = await req.json();
 
