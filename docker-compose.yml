@@ -1,0 +1,30 @@
+# Everything VoidCode needs besides Node: the database and the submission queue.
+#   docker compose up -d --wait
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: voidcode
+      POSTGRES_PASSWORD: voidcode
+      POSTGRES_DB: voidcode
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U voidcode -d voidcode"]
+      interval: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    ports:
+      - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
+      - "127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672" # web UI, guest / guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      retries: 20
+
+volumes:
+  postgres-data:
