@@ -39,6 +39,8 @@ Open `.env` and fill in:
    ```
 2. `ANTHROPIC_API_KEY`: your own key from the [Claude Console](https://platform.claude.com). Keen uses
    it, and you pay Anthropic for what you use. Leave it empty and everything except Keen still works.
+3. `ADMIN_EMAIL` and `ADMIN_PASSWORD` (optional): your own admin account. You can log in with it right
+   away, without registering.
 
 Then:
 
@@ -64,8 +66,32 @@ If port 5432 or 5672 is already in use, start the containers on other ports, for
 | Google login        | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, redirect URI `<site>/api/auth/google/callback`   |
 | Other Claude models | `MENTOR_MODEL` (answers), `MENTOR_LIGHT_MODEL` (quick checks)                                |
 | HD voice            | A [LiveKit](https://livekit.io) project, an admin account, and `npm run voice-agent`         |
-| Become an admin     | `UPDATE "User" SET role = 'ADMIN' WHERE email = '<your email>';` in the database             |
+| Change the admin    | Edit `ADMIN_EMAIL` and `ADMIN_PASSWORD`, then `npm run db:admin`                             |
 | Daily AI limits     | `CHAT_CALLS_PER_DAY` and `LIGHT_CALLS_PER_DAY` in [src/agent/config.ts](src/agent/config.ts) |
+
+### Keen without paying: a local model
+
+Keen can also run on a free, open model on your own computer with [Ollama](https://ollama.com). For
+example `qwen3-coder:30b`, a 19 GB download. It needs about that much free memory (graphics card and RAM
+together) on top of everything else, so plan for 32 GB of RAM or a big graphics card.
+
+```bash
+ollama pull qwen3-coder:30b
+OLLAMA_CONTEXT_LENGTH=16384 ollama serve   # the default of 4096 is too small for Keen
+```
+
+If Ollama already runs in the background, set the context length in its settings instead. Then in `.env`:
+
+```bash
+ANTHROPIC_BASE_URL="http://localhost:11434"
+ANTHROPIC_API_KEY="ollama"
+MENTOR_MODEL="qwen3-coder:30b"
+MENTOR_LIGHT_MODEL="qwen3-coder:30b"
+```
+
+Keen was written for and tested with Claude. We have not tested local models: expect weaker hints, and a
+model that sometimes forgets his rules. On a small computer, `MENTOR_MODEL="claude-haiku-5-5"` is the
+cheap choice.
 
 ## System design
 
@@ -86,6 +112,18 @@ line, run the tests) are checked on the server before the browser does them.
 **Why a queue?** Running code is slow and heavy. With a queue the site stays fast, submissions wait
 their turn, and the judge can live on another machine.
 
+**What if something breaks half way?** A submission is never lost and never gets two results. The code is
+in [judge-worker/jobs.ts](judge-worker/jobs.ts).
+
+| Problem                              | Solution                                                           |
+| ------------------------------------ | ------------------------------------------------------------------ |
+| The browser sends the same run twice | Idempotency key: the second request gets the first submission back |
+| RabbitMQ is down                     | The row in the database is the outbox: the worker sends it later   |
+| RabbitMQ delivers a message twice    | Atomic claim: only one worker can go from `QUEUED` to `RUNNING`    |
+| The worker crashes                   | Its 30 second lease runs out and the submission is queued again    |
+| A slow worker wakes up too late      | Fencing token: its old result is refused                           |
+| Docker fails                         | 3 attempts (after 2 and 10 seconds), then "Judge error"            |
+
 ### Where things are
 
 | Folder                           | What is inside                                        |
@@ -105,8 +143,8 @@ Claude API.
 ## Known limits
 
 - The runtime shown includes the start of the container, so it is higher than the real one.
-- The judge runs 2 submissions at once (`JUDGE_CONCURRENCY` in `.env`). When Docker fails you see
-  "Judge error" and have to run the code again: there is no automatic retry.
+- The judge runs 2 submissions at once (`JUDGE_CONCURRENCY` in `.env`). More need more CPU and
+  memory.
 - Containers share the kernel of the machine. That is fine for you and your friends. For a public site,
   put the judge on its own machine and add stronger isolation such as gVisor.
 - Problems are added in [prisma/problems](prisma/problems) or with the admin API. There is no admin page yet.

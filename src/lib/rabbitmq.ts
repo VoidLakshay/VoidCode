@@ -1,6 +1,7 @@
 import amqp, { type ConfirmChannel } from "amqplib";
 
 const QUEUE = "submission_queue";
+const CONFIRM_TIMEOUT_MS = 3000;
 
 // One shared channel. It is forgotten when it closes, so the next submission connects again
 // (after RabbitMQ was restarted, for example).
@@ -57,6 +58,9 @@ export async function publishSubmission(submissionId: string): Promise<void> {
   const channel = await getChannel();
 
   await new Promise<void>((resolve, reject) => {
+    // The student waits for this answer, so don't wait long for RabbitMQ.
+    setTimeout(() => reject(new Error("RabbitMQ did not confirm in time")), CONFIRM_TIMEOUT_MS);
+
     channel.sendToQueue(
       QUEUE,
       Buffer.from(JSON.stringify({ submissionId })),

@@ -231,6 +231,7 @@ export function runPrepared(
   return new Promise<ExecutionResult>((resolve, reject) => {
     const args = [
       "run",
+      "--init",
       "--name",
       containerName,
       "--network",
@@ -254,6 +255,12 @@ export function runPrepared(
       "/app",
       "-i",
       config.image,
+      // Normally the timer below stops the program. This one is for when the worker itself died:
+      // an endless loop must not keep running forever. (It needs --init, process 1 cannot be killed.)
+      "timeout",
+      "-s",
+      "KILL",
+      String(Math.ceil(request.timeLimit / 1000) + 10),
       ...config.runCommand,
     ];
 

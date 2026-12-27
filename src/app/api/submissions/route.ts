@@ -1,3 +1,4 @@
+import { Prisma, type Submission } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { verifyAccessToken } from "@/lib/jwt";
 import { publishSubmission } from "@/lib/rabbitmq";
@@ -5,6 +6,18 @@ import { formatWait, hitRateLimit, tooManyRequests } from "@/lib/rateLimit";
 
 const SUBMISSIONS_PER_MINUTE = 10;
 const MAX_CODE_LENGTH = 64 * 1024;
+
+function queued(submission: Submission): Response {
+  const { id, problemId, language, status, createdAt } = submission;
+
+  return Response.json(
+    {
+      message: "Submission queued successfully",
+      submission: { id, problemId, language, status, createdAt },
+    },
+    { status: 201 },
+  );
+}
 
 export async function POST(req: Request) {
   try {
@@ -96,6 +109,27 @@ export async function POST(req: Request) {
       );
     }
 
+    // The browser sends the same key when it repeats a request (a dropped connection, a new login
+    // token). Then answer with the submission that already exists.
+    const idempotencyKey = req.headers.get("idempotency-key");
+
+    if (idempotencyKey !== null && !/^[\w-]{8,64}$/.test(idempotencyKey)) {
+      return Response.json({ message: "Invalid Idempotency-Key" }, { status: 400 });
+    }
+
+    const findExisting = () =>
+      idempotencyKey
+        ? prisma.submission.findUnique({
+            where: { userId_idempotencyKey: { userId, idempotencyKey } },
+          })
+        : null;
+
+    const existing = await findExisting();
+
+    if (existing) {
+      return queued(existing);
+    }
+
     // 8. Check if problem exists
     const problem = await prisma.problem.findUnique({
       where: {
@@ -126,47 +160,45 @@ export async function POST(req: Request) {
     }
 
     // 10. Create submission
-    const submission = await prisma.submission.create({
-      data: {
-        userId,
-        problemId: cleanProblemId,
-        sourceCode: cleanCode,
-        language: cleanLanguage,
-        status: "QUEUED",
-      },
-    });
+    let submission: Submission;
+
     try {
-  await publishSubmission(submission.id);
-} catch (error) {
-  console.error("Failed to publish submission:", error);
+      submission = await prisma.submission.create({
+        data: {
+          userId,
+          problemId: cleanProblemId,
+          sourceCode: cleanCode,
+          language: cleanLanguage,
+          status: "QUEUED",
+          idempotencyKey,
+        },
+      });
+    } catch (error) {
+      // P2002: the same request arrived twice at the same moment and the other one was first.
+      const winner =
+        error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002"
+          ? await findExisting()
+          : null;
 
-  await prisma.submission.update({
-    where: { id: submission.id },
-    data: {
-      status: "QUEUE_FAILED",
-    },
-  });
+      if (!winner) throw error;
 
-  return Response.json(
-    { message: "Failed to queue submission" },
-    { status: 500 },
-  );
-}
+      return queued(winner);
+    }
+
+    // The row is the job. If RabbitMQ is down the submission is not lost: the judge worker finds
+    // rows without publishedAt and sends them itself (judge-worker/jobs.ts).
+    try {
+      await publishSubmission(submission.id);
+      await prisma.submission.updateMany({
+        where: { id: submission.id, publishedAt: null, attempts: 0 },
+        data: { publishedAt: new Date() },
+      });
+    } catch (error) {
+      console.error("Failed to publish submission, the worker will pick it up:", error);
+    }
 
     // 11. Response
-   return Response.json(
-  {
-    message: "Submission queued successfully",
-    submission: {
-      id: submission.id,
-      problemId: submission.problemId,
-      language: submission.language,
-      status: submission.status,
-      createdAt: submission.createdAt,
-    },
-  },
-  { status: 201 },
-);
+    return queued(submission);
   } catch (error) {
     console.error("Create submission error:", error);
 

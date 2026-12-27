@@ -62,4 +62,4 @@ speakers <- LiveKit worker (text-to-speech) <--"say"-- browser <- Keen's reply
   `KEEN_TTS_MODEL`, `KEEN_TTS_VOICE`.
 
 Make yourself admin (after `npx prisma migrate dev`):
-`UPDATE "User" SET role = 'ADMIN' WHERE email = '<your email>';`
+set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` and run `npm run db:admin`.

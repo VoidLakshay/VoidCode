@@ -68,10 +68,22 @@ model Submission {
   executionTime Int?
   memoryUsed    Int?
   details       Json?
+  // How the judge keeps every submission safe, see judge-worker/jobs.ts.
+  attempts       Int       @default(0)
+  leaseToken     Int       @default(0)
+  leaseUntil     DateTime? @db.Timestamptz(3)
+  nextRunAt      DateTime  @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamptz(3)
+  publishedAt    DateTime? @db.Timestamptz(3)
+  lastError      String?
+  // Sent by the browser: the same click sent twice is still one submission.
+  idempotencyKey String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
   user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   problem       Problem  @relation(fields: [problemId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, idempotencyKey])
+  @@index([status, nextRunAt])
 }
 
 // One counter per limit and user, for example "mentor-chat:<userId>". See src/lib/rateLimit.ts.

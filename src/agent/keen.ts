@@ -138,7 +138,8 @@ export async function runKeen(
         ...(REFUSAL_FALLBACK_MODELS.includes(model)
           ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }
           : {}),
-        output_config: { effort: "low" },
+        // Local models (ANTHROPIC_BASE_URL, see README) name their effort levels differently.
+        ...(model.startsWith("claude-") ? { output_config: { effort: "low" as const } } : {}),
         system,
         tools,
         messages: turns,

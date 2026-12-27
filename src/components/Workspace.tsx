@@ -390,14 +390,19 @@ export default function Workspace({ problem }: { problem: Problem }) {
     setSubmission(null);
 
     try {
-      const res = await apiFetch("/api/submissions", {
+      const request: RequestInit = {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        // One key per click: if the connection drops and we send it again, it still runs once.
+        headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
         body: JSON.stringify({
           problemId: problem.id,
           code: codeRef.current,
           language: languageRef.current,
         }),
+      };
+      const res = await apiFetch("/api/submissions", request).catch(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        return apiFetch("/api/submissions", request);
       });
 
       const data = await res.json().catch(() => ({}));

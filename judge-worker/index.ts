@@ -11,9 +11,19 @@ import { cppConfig } from "./executor/languages/cpp";
 import type { LanguageConfig } from "./types";
 import type { SubmissionDetails } from "@/lib/submissionDetails";
 import { judgeTestCase } from "./judge";
+import {
+  claimJob,
+  completeJob,
+  failJob,
+  startHeartbeat,
+  takeUnpublished,
+  type Job,
+  type JobResult,
+} from "./jobs";
 
 const MEMORY_LIMIT_MB = 128;
 const RECONNECT_MS = 5000;
+const SWEEP_MS = 2000;
 
 // How many submissions are judged at the same time. More needs more CPU and memory.
 const CONCURRENCY = Math.max(1, Number(process.env.JUDGE_CONCURRENCY) || 2);
@@ -30,54 +40,9 @@ const LANGUAGES: Record<string, { config: LanguageConfig; timeLimit: number }> =
   "C++": { config: cppConfig, timeLimit: 2000 },
 };
 
-// Judges one submission. Throws when the judge itself fails, never because of the student's code.
-async function judgeSubmission(submissionId: string): Promise<void> {
-  const submission = await prisma.submission.findUnique({
-    where: {
-      id: submissionId,
-    },
-    select: {
-      id: true,
-      userId: true,
-      problemId: true,
-      sourceCode: true,
-      language: true,
-      status: true,
-    },
-  });
-
-  if (!submission) {
-    console.error("Submission not found:", submissionId);
-
-    return;
-  }
-
-  // RabbitMQ delivers a message again when the connection dropped before our ack.
-  if (submission.status === "COMPLETED") {
-    return;
-  }
-
-  console.log("Submission found:");
-
-  console.log({
-    id: submission.id,
-    problemId: submission.problemId,
-    language: submission.language,
-    status: submission.status,
-  });
-
-  // QUEUED → RUNNING
-  await prisma.submission.update({
-    where: {
-      id: submission.id,
-    },
-    data: {
-      status: "RUNNING",
-      verdict: null,
-      executionTime: null,
-    },
-  });
-
+// Runs the code against the tests. Throws when the judge itself fails, never because of the
+// student's code.
+async function judgeSubmission(submission: Job): Promise<JobResult> {
   const problem = await prisma.problem.findUnique({
     where: {
       id: submission.problemId,
@@ -200,54 +165,46 @@ async function judgeSubmission(submissionId: string): Promise<void> {
     await cleanupSubmission(prepared);
   }
 
-  await prisma.submission.update({
-    where: {
-      id: submission.id,
-    },
-    data: {
-      status: "COMPLETED",
-      verdict: finalVerdict,
-      executionTime: totalExecutionTime,
-      details: details as unknown as Prisma.InputJsonValue,
-    },
-  });
-
-  console.log("Submission completed:", {
-    submissionId: submission.id,
+  return {
     verdict: finalVerdict,
     executionTime: totalExecutionTime,
-  });
+    details: details as unknown as Prisma.InputJsonValue,
+  };
 }
 
 async function handleMessage(content: string): Promise<void> {
-  let submissionId: string | undefined;
+  const submissionId: unknown = JSON.parse(content).submissionId;
+
+  if (typeof submissionId !== "string") {
+    console.error("Invalid message: submissionId missing");
+    return;
+  }
+
+  const job = await claimJob(submissionId);
+
+  if (!job) {
+    console.log("Nothing to do (duplicate message):", submissionId);
+    return;
+  }
+
+  console.log("Judging submission:", { id: job.id, language: job.language, attempt: job.attempts });
+
+  const stopHeartbeat = startHeartbeat(job);
 
   try {
-    submissionId = JSON.parse(content).submissionId;
+    const result = await judgeSubmission(job);
+    const saved = await completeJob(job, result);
 
-    if (!submissionId) {
-      console.error("Invalid message: submissionId missing");
-      return;
-    }
-
-    console.log("Received submission:", submissionId);
-    await judgeSubmission(submissionId);
+    console.log(saved ? "Submission completed:" : "Lease lost, result dropped:", {
+      submissionId: job.id,
+      verdict: result.verdict,
+      executionTime: result.executionTime,
+    });
   } catch (error) {
-    console.error("Worker processing error:", error);
-
-    if (!submissionId) {
-      return;
-    }
-
-    // Don't leave it stuck in RUNNING, and don't blame the student: no verdict.
-    try {
-      await prisma.submission.updateMany({
-        where: { id: submissionId, status: { not: "COMPLETED" } },
-        data: { status: "JUDGE_FAILED", verdict: null },
-      });
-    } catch (dbError) {
-      console.error("Failed to update submission after worker error:", dbError);
-    }
+    console.error("Judge error:", error);
+    console.log("Submission", job.id, "->", await failJob(job, error));
+  } finally {
+    stopHeartbeat();
   }
 }
 
@@ -279,7 +236,11 @@ async function runWorker(url: string): Promise<void> {
       return;
     }
 
-    await handleMessage(message.content.toString());
+    // If this throws (the database is down), the lease runs out and the sweep below sends the
+    // submission again.
+    await handleMessage(message.content.toString()).catch((error) =>
+      console.error("Worker error:", error),
+    );
 
     // After a lost connection RabbitMQ sends the message again, so there is nothing to ack.
     if (channelOpen) {
@@ -289,7 +250,19 @@ async function runWorker(url: string): Promise<void> {
 
   console.log(`Judge worker started (${CONCURRENCY} at a time). Waiting for submissions...`);
 
+  const sweep = async () => {
+    for (const submissionId of await takeUnpublished()) {
+      channel.sendToQueue("submission_queue", Buffer.from(JSON.stringify({ submissionId })), {
+        persistent: true,
+      });
+    }
+  };
+  const sweepTimer = setInterval(() => {
+    if (channelOpen) sweep().catch((error) => console.error("Sweep failed:", error));
+  }, SWEEP_MS);
+
   await closed;
+  clearInterval(sweepTimer);
 }
 
 async function startWorker() {
