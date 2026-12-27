@@ -44,7 +44,7 @@ Then:
 
 ```bash
 docker compose up -d --wait   # PostgreSQL + RabbitMQ
-npm run setup                 # tables, 6 problems, language images (about 2 GB, once)
+npm run setup                 # tables, 150 problems, language images (about 2 GB, once)
 npm run dev:local             # the site and the judge
 ```
 
@@ -105,10 +105,11 @@ Claude API.
 ## Known limits
 
 - The runtime shown includes the start of the container, so it is higher than the real one.
-- The judge does not limit how many submissions it runs at once, and does not retry when Docker fails.
+- The judge runs 2 submissions at once (`JUDGE_CONCURRENCY` in `.env`). When Docker fails you see
+  "Judge error" and have to run the code again: there is no automatic retry.
 - Containers share the kernel of the machine. That is fine for you and your friends. For a public site,
   put the judge on its own machine and add stronger isolation such as gVisor.
-- Problems are added with the seed file or the admin API. There is no admin page yet.
+- Problems are added in [prisma/problems](prisma/problems) or with the admin API. There is no admin page yet.
 
 ## Credits
 
