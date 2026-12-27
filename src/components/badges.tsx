@@ -47,12 +47,19 @@ export function VerdictBadge({
     return <span className={`${pill} ${style}`}>{VERDICT_LABEL[verdict] ?? verdict}</span>;
   }
 
+  const failed = status === "QUEUE_FAILED" || status === "JUDGE_FAILED";
   const label =
-    status === "QUEUE_FAILED" ? "Queue failed" : status === "RUNNING" ? "Running" : "In queue";
+    status === "QUEUE_FAILED"
+      ? "Queue failed"
+      : status === "JUDGE_FAILED"
+        ? "Judge error"
+        : status === "RUNNING"
+          ? "Running"
+          : "In queue";
 
   return (
     <span className={`${pill} bg-sky-500/10 text-sky-300 ring-sky-500/30`}>
-      {status === "QUEUE_FAILED" ? label : `${label}...`}
+      {failed ? label : `${label}...`}
     </span>
   );
 }

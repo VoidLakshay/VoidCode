@@ -1,7 +1,12 @@
 import { generateAccessToken, generateRefreshToken } from "@/lib/jwt";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcrypt";
+import { clearRateLimit, formatWait, hitRateLimit, tooManyRequests } from "@/lib/rateLimit";
 import { NextResponse } from "next/server";
+
+// Stops password guessing. A correct password starts the count again.
+const MAX_ATTEMPTS = 10;
+const ATTEMPT_WINDOW_SECONDS = 15 * 60;
 
 export async function POST(req: Request) {
   try {
@@ -27,6 +32,17 @@ export async function POST(req: Request) {
       );
     }
 
+    // Count before comparing, so parallel guesses are counted too.
+    const limitKey = `login:${user.id}`;
+    const limit = await hitRateLimit(limitKey, MAX_ATTEMPTS, ATTEMPT_WINDOW_SECONDS);
+
+    if (!limit.allowed) {
+      return tooManyRequests(
+        `Too many login attempts. Try again in ${formatWait(limit.retryAfter)}.`,
+        limit.retryAfter,
+      );
+    }
+
     const isMatch = await bcrypt.compare(
       password,
       user.password
@@ -38,6 +54,8 @@ export async function POST(req: Request) {
         { status: 401 }
       );
     }
+
+    await clearRateLimit(limitKey);
 
     if (!user.isVerified) {
       return Response.json(

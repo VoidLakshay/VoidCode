@@ -4,6 +4,7 @@ import { publishSubmission } from "@/lib/rabbitmq";
 import { formatWait, hitRateLimit, tooManyRequests } from "@/lib/rateLimit";
 
 const SUBMISSIONS_PER_MINUTE = 10;
+const MAX_CODE_LENGTH = 64 * 1024;
 
 export async function POST(req: Request) {
   try {
@@ -72,6 +73,10 @@ export async function POST(req: Request) {
         },
         { status: 400 },
       );
+    }
+
+    if (cleanCode.length > MAX_CODE_LENGTH) {
+      return Response.json({ message: "Your code is too long (64 KB at most)" }, { status: 413 });
     }
 
     // 7. Validate language

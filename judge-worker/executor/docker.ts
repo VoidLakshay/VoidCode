@@ -32,6 +32,18 @@ function inspectOOMKilled(containerName: string): Promise<boolean> {
   });
 }
 
+// The docker command exits with 1 or 125 when Docker itself fails, but a program can use the same
+// codes. Only a container that really started has a start time.
+function containerStarted(containerName: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(
+      "docker",
+      ["inspect", containerName, "--format", "{{.State.StartedAt}}"],
+      (error, stdout) => resolve(!error && !stdout.trim().startsWith("0001-")),
+    );
+  });
+}
+
 function removeContainer(containerName: string): Promise<void> {
   return new Promise((resolve) => {
     execFile("docker", ["rm", "-f", containerName], () => resolve());
@@ -121,10 +133,11 @@ function compileInDocker(
       settle(() => reject(error));
     });
 
-    child.on("close", (code: number | null) => {
+    child.on("close", async (code: number | null) => {
+      const dockerFailed = code !== 0 && !(await containerStarted(containerName));
+
       settle(() => {
-        // 125 = the docker CLI/daemon failed, not the compiler.
-        if (code === 125) {
+        if (dockerFailed) {
           reject(new Error(output.trim() || "docker run failed"));
           return;
         }
@@ -215,7 +228,7 @@ export function runPrepared(
   const containerName = `voidcode-${randomUUID()}`;
   const memoryLimit = Math.max(request.memoryLimit, config.minMemoryMb ?? 0);
 
-  return new Promise<ExecutionResult>((resolve) => {
+  return new Promise<ExecutionResult>((resolve, reject) => {
     const args = [
       "run",
       "--name",
@@ -251,17 +264,7 @@ export function runPrepared(
     try {
       dockerProcess = spawn("docker", args);
     } catch (error) {
-      void (async () => {
-        await removeContainer(containerName);
-
-        resolve({
-          status: "RUNTIME_ERROR",
-          stdout: "",
-          stderr: error instanceof Error ? error.message : String(error),
-          executionTime: Date.now() - startTime,
-        });
-      })();
-
+      reject(error);
       return;
     }
 
@@ -276,6 +279,17 @@ export function runPrepared(
     const timeoutRef: {
       current: ReturnType<typeof setTimeout> | undefined;
     } = { current: undefined };
+
+    // Docker itself failed: the caller must not blame the student's code.
+    const fail = (error: Error): void => {
+      if (finished) {
+        return;
+      }
+
+      finished = true;
+      clearTimeout(timeoutRef.current);
+      void removeContainer(containerName).then(() => reject(error));
+    };
 
     const finish = async (result: ExecutionResult): Promise<void> => {
       if (finished) {
@@ -360,12 +374,7 @@ export function runPrepared(
     });
 
     dockerProcess.on("error", (error: Error) => {
-      void finish({
-        status: "RUNTIME_ERROR",
-        stdout,
-        stderr: error.message,
-        executionTime: Date.now() - startTime,
-      });
+      fail(error);
     });
 
     dockerProcess.on("close", (code: number | null) => {
@@ -374,6 +383,11 @@ export function runPrepared(
       }
 
       void (async () => {
+        if (code !== 0 && !(await containerStarted(containerName))) {
+          fail(new Error(stderr.trim() || "docker run failed"));
+          return;
+        }
+
         const memoryLimitExceeded = await inspectOOMKilled(containerName);
 
         if (finished) {

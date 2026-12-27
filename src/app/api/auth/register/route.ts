@@ -110,13 +110,22 @@ export async function POST(req: Request) {
     });
 
     // Send both verification link and OTP emails
-    await sendVerificationEmail(user.id, user.email);
-    await sendVerificationEmailOtp(user.id, user.email);
+    // The account exists now. If the mail server is down, still answer "created": the next screen
+    // has a resend button, while an error here would leave the user with "User already exists".
+    let emailSent = true;
+    try {
+      await sendVerificationEmail(user.id, user.email);
+      await sendVerificationEmailOtp(user.id, user.email);
+    } catch (error) {
+      emailSent = false;
+      console.error("Verification email failed:", error);
+    }
 
     return Response.json(
       {
         message: "Registration successful. Please verify your email.",
         user,
+        emailSent,
       },
       { status: 201 }
     );

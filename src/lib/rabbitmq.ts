@@ -1,48 +1,67 @@
-import amqp, { Channel, ChannelModel } from "amqplib";
+import amqp, { type ConfirmChannel } from "amqplib";
 
-let connection: ChannelModel | null = null;
-let channel: Channel | null = null;
+const QUEUE = "submission_queue";
 
-export async function getRabbitMQChannel(): Promise<Channel> {
-  if (channel) {
+// One shared channel. It is forgotten when it closes, so the next submission connects again
+// (after RabbitMQ was restarted, for example).
+let channelPromise: Promise<ConfirmChannel> | null = null;
+
+async function openChannel(url: string, forget: () => void): Promise<ConfirmChannel> {
+  const connection = await amqp.connect(url);
+
+  // Without a listener, a lost connection would crash the server.
+  connection.on("error", (error) => console.error("RabbitMQ connection error:", error.message));
+  connection.on("close", forget);
+
+  try {
+    const channel = await connection.createConfirmChannel();
+
+    channel.on("error", (error) => console.error("RabbitMQ channel error:", error.message));
+    channel.on("close", () => {
+      forget();
+      connection.close().catch(() => {});
+    });
+
+    await channel.assertQueue(QUEUE, { durable: true });
+
     return channel;
+  } catch (error) {
+    connection.close().catch(() => {});
+    throw error;
+  }
+}
+
+function getChannel(): Promise<ConfirmChannel> {
+  if (channelPromise) {
+    return channelPromise;
   }
 
-  if (!process.env.RABBITMQ_URL) {
+  const url = process.env.RABBITMQ_URL;
+
+  if (!url) {
     throw new Error("RABBITMQ_URL is not defined");
   }
 
-  if (!connection) {
-    connection = await amqp.connect(process.env.RABBITMQ_URL);
-  }
-
-  const newChannel = await connection.createChannel();
-
-  channel = newChannel;
-
-  return newChannel;
-}
-export async function getSubmissionQueue() {
-  const channel = await getRabbitMQChannel();
-
-  await channel.assertQueue("submission_queue", {
-    durable: true,
-  });
-
-  return channel;
-}
-export async function publishSubmission(submissionId: string) {
-  const channel = await getSubmissionQueue();
-
-  const message = {
-    submissionId,
+  const forget = () => {
+    if (channelPromise === opening) channelPromise = null;
   };
+  const opening: Promise<ConfirmChannel> = openChannel(url, forget);
+  opening.catch(forget);
+  channelPromise = opening;
 
-  channel.sendToQueue(
-    "submission_queue",
-    Buffer.from(JSON.stringify(message)),
-    {
-      persistent: true,
-    },
-  );
+  return opening;
+}
+
+/** Resolves when RabbitMQ has confirmed that it stored the message. */
+export async function publishSubmission(submissionId: string): Promise<void> {
+  const channel = await getChannel();
+
+  await new Promise<void>((resolve, reject) => {
+    channel.sendToQueue(
+      QUEUE,
+      Buffer.from(JSON.stringify({ submissionId })),
+      { persistent: true },
+      (error) => (error ? reject(error) : resolve()),
+    );
+  });
 }

@@ -45,6 +45,10 @@ export default function RegisterForm() {
         return;
       }
 
+      if (data.emailSent === false) {
+        setError("Your account is ready, but the email could not be sent. Ask for a new code.");
+      }
+
       setStep("otp");
     } catch {
       setError("Network error");

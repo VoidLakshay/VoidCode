@@ -28,6 +28,10 @@ export async function hitRateLimit(
   return { allowed: row.count <= limit, retryAfter: row.retryAfter };
 }
 
+export async function clearRateLimit(key: string): Promise<void> {
+  await prisma.rateLimit.deleteMany({ where: { key } });
+}
+
 /** "45 seconds", "12 minutes" or "3 hours", for messages shown to the user. */
 export function formatWait(seconds: number): string {
   const [value, unit] =

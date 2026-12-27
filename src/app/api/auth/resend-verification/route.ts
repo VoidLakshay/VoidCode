@@ -1,6 +1,11 @@
 import { prisma } from "@/lib/prisma";
 import sendVerificationEmail from "../register/sendVerificationEmail";
 import sendVerificationEmailOtp from "../register/sendVerificationEmailOTP";
+import { formatWait, hitRateLimit, tooManyRequests } from "@/lib/rateLimit";
+
+// Stops someone from flooding another person's inbox.
+const MAX_EMAILS = 5;
+const EMAIL_WINDOW_SECONDS = 15 * 60;
 
 export async function POST(req: Request) {
   try {
@@ -41,6 +46,15 @@ export async function POST(req: Request) {
           message: "Email already verified",
         },
         { status: 400 },
+      );
+    }
+
+    const limit = await hitRateLimit(`verify-email:${user.id}`, MAX_EMAILS, EMAIL_WINDOW_SECONDS);
+
+    if (!limit.allowed) {
+      return tooManyRequests(
+        `Too many emails requested. Try again in ${formatWait(limit.retryAfter)}.`,
+        limit.retryAfter,
       );
     }
 

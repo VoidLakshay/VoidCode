@@ -117,6 +117,9 @@ int main() {
 
 const HIGHLIGHT_MS = 8000;
 
+// JUDGE_FAILED: the judge itself broke (Docker is off, for example), so there is no verdict.
+const FINISHED = ["COMPLETED", "QUEUE_FAILED", "JUDGE_FAILED"];
+
 export default function Workspace({ problem }: { problem: Problem }) {
   const theme = useTheme();
   const router = useRouter();
@@ -426,7 +429,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
         const current: SubmissionState = pollData.submission;
         setSubmission(current);
 
-        if (current.status === "COMPLETED" || current.status === "QUEUE_FAILED") {
+        if (FINISHED.includes(current.status)) {
           void reloadProgress();
           if (current.status === "COMPLETED") void explainResult(id);
           return;
@@ -1021,8 +1024,7 @@ export default function Workspace({ problem }: { problem: Problem }) {
   const running =
     submitting ||
     (submission != null &&
-      submission.status !== "COMPLETED" &&
-      submission.status !== "QUEUE_FAILED" &&
+      !FINISHED.includes(submission.status) &&
       !submitError);
 
   const VERDICT_HELP: Record<string, string> = {
@@ -1198,6 +1200,11 @@ export default function Workspace({ problem }: { problem: Problem }) {
               {submission.status === "QUEUE_FAILED" && (
                 <p className="text-slate-400">
                   The judge could not take your code. Try again in a moment.
+                </p>
+              )}
+              {submission.status === "JUDGE_FAILED" && (
+                <p className="text-slate-400">
+                  The judge had a problem. This is not a mistake in your code. Try again in a moment.
                 </p>
               )}
               {submission.details && <TestResults details={submission.details} />}
