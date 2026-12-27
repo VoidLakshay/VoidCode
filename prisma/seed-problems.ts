@@ -74,10 +74,23 @@ async function main() {
     const known = new Set(existing.map((p) => p.slug));
     const missing = problems.filter((p) => !known.has(p.slug));
 
-    for (const { tests, ...problem } of missing) {
-      await prisma.problem.create({ data: { ...problem, testCases: { create: tests } } });
-      console.log(`Created: ${problem.slug}`);
-    }
+    // All or nothing, and only a few queries, so it is also quick on a far away database.
+    await prisma.$transaction(
+      async (tx) => {
+        const created = await tx.problem.createManyAndReturn({
+          data: missing.map((p) => ({ ...p, tests: undefined })),
+          select: { id: true, slug: true },
+        });
+        const idOf = new Map(created.map((p) => [p.slug, p.id]));
+
+        await tx.testCase.createMany({
+          data: missing.flatMap((p) =>
+            p.tests.map((test) => ({ ...test, problemId: idOf.get(p.slug)! })),
+          ),
+        });
+      },
+      { timeout: 60_000 },
+    );
 
     console.log(`Added ${missing.length}, skipped ${problems.length - missing.length}.`);
   } finally {

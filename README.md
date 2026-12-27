@@ -71,27 +71,33 @@ If port 5432 or 5672 is already in use, start the containers on other ports, for
 
 ### Keen without paying: a local model
 
-Keen can also run on a free, open model on your own computer with [Ollama](https://ollama.com). For
-example `qwen3-coder:30b`, a 19 GB download. It needs about that much free memory (graphics card and RAM
-together) on top of everything else, so plan for 32 GB of RAM or a big graphics card.
+Keen can also run on a free, open model on your own computer with [Ollama](https://ollama.com). Pick one
+that fits your graphics card:
+
+| Your computer                  | Model             | Download | Notes                                         |
+| ------------------------------ | ----------------- | -------- | --------------------------------------------- |
+| 6 GB graphics card, 16 GB RAM  | `qwen3:8b`        | 5.2 GB   | A small part may run on the CPU, a bit slower |
+| 8 GB graphics card or more     | `qwen3.5:9b`      | 6.6 GB   | Newer                                         |
+| 24 GB graphics card, 32 GB RAM | `qwen3-coder:30b` | 19 GB    | The biggest, made for code                    |
 
 ```bash
-ollama pull qwen3-coder:30b
+ollama pull qwen3:8b
 OLLAMA_CONTEXT_LENGTH=16384 ollama serve   # the default of 4096 is too small for Keen
 ```
 
-If Ollama already runs in the background, set the context length in its settings instead. Then in `.env`:
+If Ollama already runs in the background (on Windows it does), set the context length in its settings
+instead. Then in `.env`:
 
 ```bash
 ANTHROPIC_BASE_URL="http://localhost:11434"
 ANTHROPIC_API_KEY="ollama"
-MENTOR_MODEL="qwen3-coder:30b"
-MENTOR_LIGHT_MODEL="qwen3-coder:30b"
+MENTOR_MODEL="qwen3:8b"
+MENTOR_LIGHT_MODEL="qwen3:8b"
 ```
 
 Keen was written for and tested with Claude. We have not tested local models: expect weaker hints, and a
-model that sometimes forgets his rules. On a small computer, `MENTOR_MODEL="claude-haiku-5-5"` is the
-cheap choice.
+small model that sometimes forgets his rules. `MENTOR_MODEL="claude-haiku-5-5"` is the cheap choice with
+Claude.
 
 ## System design
 
